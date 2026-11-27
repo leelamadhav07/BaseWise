@@ -1,0 +1,264 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+import importlib
+import json
+import sys
+from unittest.mock import MagicMock
+from uuid import UUID
+
+import dotenv
+from fastapi.testclient import TestClient
+from psycopg2.extras import NumericRange
+import pytest
+
+from app.main import app
+from app.routers.query import get_query_service
+from app.schemas.query import QueryExecutionResult, QueryResponse
+from app.services import query_service as query_service_module
+from app.services.query_service import QueryService
+from app.services.sql_execution_service import SQLExecutionError, SQLExecutionService
+from app.services.sql_safety_service import SQLSafetyService
+
+
+class _FakeCursor:
+    def __init__(self, description, rows):
+        self.description = description
+        self._rows = rows
+
+    def execute(self, sql):
+        pass
+
+    def fetchmany(self, size):
+        return self._rows[:size]
+
+    def close(self):
+        pass
+
+
+class _FakeConnection:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def cursor(self):
+        return self._cursor
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+
+class _FakeDatabase:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def is_connected(self):
+        return True
+
+
+@pytest.fixture
+def client():
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_app_main_imports_without_groq_api_key(monkeypatch):
+    saved_modules = {
+        name: sys.modules.pop(name)
+        for name in ("app.main", "app.routers.query")
+        if name in sys.modules
+    }
+    try:
+        monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: False)
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+        fresh_main = importlib.import_module("app.main")
+        fresh_query_router = importlib.import_module("app.routers.query")
+
+        assert fresh_main.app is not None
+        assert fresh_query_router._query_service is None
+    finally:
+        sys.modules.pop("app.main", None)
+        sys.modules.pop("app.routers.query", None)
+        sys.modules.update(saved_modules)
+
+
+def test_post_query_returns_200_with_postgres_edge_types(client, monkeypatch):
+    uid = UUID("12345678-1234-5678-1234-567812345678")
+    dt = datetime(2026, 5, 1, 10, 15, 30, tzinfo=timezone.utc)
+    num_range = NumericRange(1, 5, "[)")
+    cursor = _FakeCursor(
+        description=[
+            ("price",),
+            ("created_at",),
+            ("uid",),
+            ("payload",),
+            ("bounds",),
+            ("nan_val",),
+            ("inf_val",),
+        ],
+        rows=[
+            (
+                Decimal("19.99"),
+                dt,
+                uid,
+                memoryview(b"raw-data"),
+                num_range,
+                float("nan"),
+                float("inf"),
+            )
+        ],
+    )
+    fake_db = _FakeDatabase(_FakeConnection(cursor))
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {"tables": {"items": {"columns": []}}}
+
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema_service)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "SELECT price, created_at, uid, payload, bounds, nan_val, inf_val FROM items"
+    mock_llm.generate_answer.return_value = "Returned 1 item with price 19.99."
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+    )
+    app.dependency_overrides[get_query_service] = lambda: service
+
+    response = client.post("/query/", json={"question": "Show item edge types"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["question"] == "Show item edge types"
+    assert payload["safe"] is True
+    assert payload["answer"] == "Returned 1 item with price 19.99."
+    assert payload["result"]["row_count"] == 1
+    assert payload["result"]["truncated"] is False
+    assert isinstance(payload["result"]["execution_time_ms"], float)
+    assert payload["result"]["rows"] == [
+        [
+            "19.99",
+            dt.isoformat(),
+            str(uid),
+            "raw-data",
+            str(num_range),
+            "NaN",
+            "Infinity",
+        ]
+    ]
+
+
+def test_post_query_unsafe_sql_omits_none_fields(client, monkeypatch):
+    fake_db = _FakeDatabase(_FakeConnection(_FakeCursor([], [])))
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {"tables": {}}
+
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema_service)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "DELETE FROM books;"
+    mock_exec = MagicMock()
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    app.dependency_overrides[get_query_service] = lambda: service
+
+    response = client.post("/query/", json={"question": "Delete books"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["safe"] is False
+    assert payload["sql"] == "DELETE FROM books;"
+    assert "result" not in payload
+    assert "answer" not in payload
+    mock_exec.execute.assert_not_called()
+
+
+def test_post_query_execution_error_returns_200_and_excludes_none_fields(client, monkeypatch):
+    fake_db = _FakeDatabase(_FakeConnection(_FakeCursor([], [])))
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {"tables": {}}
+
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema_service)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "SELECT * FROM unknown_tbl"
+    mock_exec = MagicMock()
+    mock_exec.execute.side_effect = SQLExecutionError("Query timed out")
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    app.dependency_overrides[get_query_service] = lambda: service
+
+    response = client.post("/query/", json={"question": "Run slow query"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["safe"] is True
+    assert "Query timed out" in payload["message"]
+    assert "result" not in payload
+    assert "answer" not in payload
+
+
+def test_post_query_unhandled_service_exception_returns_400(client):
+    mock_service = MagicMock()
+    mock_service.process_question.side_effect = RuntimeError("unexpected service failure")
+    app.dependency_overrides[get_query_service] = lambda: mock_service
+
+    response = client.post("/query/", json={"question": "Trigger error"})
+
+    assert response.status_code == 400
+    assert "Failed to process query: unexpected service failure" in response.json()["detail"]
+
+
+def test_post_query_invalid_payload_returns_422(client):
+    response = client.post("/query/", json={})
+    assert response.status_code == 422
+
+
+def test_query_response_schema_alias_and_serialization():
+    result = QueryExecutionResult(
+        columns=["id"],
+        rows=[[1], [2]],
+        row_count=2,
+        truncated=True,
+        execution_time_ms=12.34,
+    )
+
+    by_field_name = QueryResponse(
+        question="Q1",
+        sql="SELECT id FROM t",
+        safe=True,
+        message="OK",
+        result=result,
+        answer="Found 2 rows.",
+        schema_={"tables": {"t": {}}},
+    )
+    dumped = by_field_name.model_dump(by_alias=True)
+    assert dumped["schema"] == {"tables": {"t": {}}}
+    assert dumped["answer"] == "Found 2 rows."
+    assert dumped["result"]["truncated"] is True
+    assert dumped["result"]["execution_time_ms"] == 12.34
+
+    by_alias = QueryResponse(
+        question="Q2",
+        sql="SELECT id FROM t",
+        safe=True,
+        message="OK",
+        schema={"tables": {"u": {}}},
+    )
+    serialized = json.loads(by_alias.model_dump_json(by_alias=True))
+    assert serialized["schema"] == {"tables": {"u": {}}}

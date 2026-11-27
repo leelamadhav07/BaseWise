@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.schemas.query import QueryRequest, QueryResponse
 from app.services.query_service import QueryService
@@ -9,13 +11,23 @@ router = APIRouter(
     tags=["Query"]
 )
 
-query_service = QueryService()
+_query_service: Optional[QueryService] = None
+
+
+def get_query_service() -> QueryService:
+    global _query_service
+    if _query_service is None:
+        _query_service = QueryService()
+    return _query_service
 
 
 @router.post("/", response_model=QueryResponse, response_model_exclude_none=True)
-def process_query(request: QueryRequest):
+def process_query(
+    request: QueryRequest,
+    service: QueryService = Depends(get_query_service),
+):
     try:
-        return query_service.process_question(request.question)
+        return service.process_question(request.question)
     except HTTPException:
         raise
     except Exception as e:

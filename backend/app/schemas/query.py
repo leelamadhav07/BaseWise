@@ -1,5 +1,5 @@
 from typing import Any, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class QueryRequest(BaseModel):
@@ -8,8 +8,10 @@ class QueryRequest(BaseModel):
 
 class QueryExecutionResult(BaseModel):
     columns: list[str] = Field(default_factory=list)
-    rows: list[Any] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
     row_count: int = 0
+    truncated: bool = False
+    execution_time_ms: Optional[float] = None
 
 
 class QueryResponse(BaseModel):
@@ -18,7 +20,7 @@ class QueryResponse(BaseModel):
     safe: bool
     message: str
     result: Optional[QueryExecutionResult] = None
+    answer: Optional[str] = None
     schema_: Optional[Any] = Field(default=None, alias="schema")
 
-    class Config:
-        populate_by_name = True
+    model_config = ConfigDict(populate_by_name=True)

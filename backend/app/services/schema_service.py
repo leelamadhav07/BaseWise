@@ -9,6 +9,26 @@ class SchemaService:
     def __init__(self, database):
         self.database = database
 
+    def _fetch_all(self, query: str, params: tuple | None = None) -> list:
+        """Execute a read-only introspection query and cleanly end the transaction."""
+        connection = self.database.connection
+        try:
+            with connection.cursor() as cursor:
+                if params is not None:
+                    cursor.execute(query, params)
+                else:
+                    cursor.execute(query)
+                rows = cursor.fetchall()
+            connection.commit()
+            return rows
+        except Exception:
+            if connection:
+                try:
+                    connection.rollback()
+                except Exception:
+                    pass
+            raise
+
     def get_tables(self, schema_name: str = "public"):
         """Return all base tables in the specified schema (defaults to 'public')."""
 
@@ -20,9 +40,7 @@ class SchemaService:
         ORDER BY table_name;
         """
 
-        with self.database.connection.cursor() as cursor:
-            cursor.execute(query, (schema_name,))
-            rows = cursor.fetchall()
+        rows = self._fetch_all(query, (schema_name,))
 
         return [row[0] for row in rows]
     
@@ -40,9 +58,7 @@ class SchemaService:
     ORDER BY table_name, ordinal_position;
     """
 
-        with self.database.connection.cursor() as cursor:
-            cursor.execute(query)
-            rows = cursor.fetchall()
+        rows = self._fetch_all(query)
 
         schema = {}
 
@@ -78,9 +94,7 @@ class SchemaService:
         ORDER BY tc.table_name, kcu.column_name;
         """
 
-        with self.database.connection.cursor() as cursor:
-            cursor.execute(query)
-            rows = cursor.fetchall()
+        rows = self._fetch_all(query)
 
         relationships = []
 

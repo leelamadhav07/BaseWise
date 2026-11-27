@@ -10,6 +10,7 @@ from basewise.database import Database
 from app.services.schema_service import SchemaService
 
 
+@pytest.mark.live_db
 def test_get_tables():
     db = Database()
     db.connect()

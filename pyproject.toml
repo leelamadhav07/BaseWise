@@ -40,4 +40,6 @@ extraPaths = ["backend"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "backend"]
+testpaths = ["tests"]
+markers = ["live_db: tests requiring a live database or network connection"]
 

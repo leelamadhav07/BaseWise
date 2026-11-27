@@ -1,5 +1,23 @@
+import json
 import os
+from typing import Any
 from groq import Groq
+
+DEFAULT_MAX_PREVIEW_ROWS = 20
+DEFAULT_MAX_CELL_CHARS = 200
+
+
+def _truncate_cell(value: Any, max_chars: int) -> Any:
+    """Truncate oversized cell string representations for LLM prompt safety."""
+    if value is None:
+        return None
+    text = str(value)
+    if len(text) <= max_chars:
+        return value if isinstance(value, (bool, int, float)) else text
+    if max_chars > 3:
+        return text[: max_chars - 3] + "..."
+    return text[:max_chars]
+
 
 class LLMService:
     def __init__(self):
@@ -70,3 +88,73 @@ Return the SQL query now.
             cleaned_sql = "\n".join(lines).strip()
 
         return cleaned_sql
+
+    def generate_answer(
+        self,
+        question: str,
+        sql: str,
+        result_preview: dict,
+        max_preview_rows: int = DEFAULT_MAX_PREVIEW_ROWS,
+        max_cell_chars: int = DEFAULT_MAX_CELL_CHARS,
+    ) -> str:
+        """Summarize query results into a concise natural-language answer using a capped preview."""
+        columns = list(result_preview.get("columns", []))
+        raw_rows = list(result_preview.get("rows", []))
+        row_count = result_preview.get("row_count", len(raw_rows))
+        truncated = bool(result_preview.get("truncated", False))
+
+        effective_max_rows = max(0, max_preview_rows)
+        capped_rows = [
+            [_truncate_cell(cell, max_cell_chars) for cell in row]
+            for row in raw_rows[:effective_max_rows]
+        ]
+        bounded_preview = {
+            "columns": columns,
+            "rows": capped_rows,
+            "row_count": row_count,
+            "preview_row_count": len(capped_rows),
+            "truncated": truncated or len(raw_rows) > effective_max_rows,
+        }
+        preview_json = json.dumps(bounded_preview, ensure_ascii=False, default=str)
+
+        prompt = f"""
+You are the result summarization assistant for Basewise.
+
+Answer the user's question clearly and concisely based ONLY on the SQL query and the previewed query results below.
+
+USER QUESTION:
+{question}
+
+EXECUTED SQL:
+{sql}
+
+RESULT PREVIEW (JSON):
+{preview_json}
+
+RULES:
+1. Base your answer strictly on the provided result preview and row_count.
+2. Do not invent values not present in the preview.
+3. If truncated is true, briefly note that the summary reflects the returned/previewed subset of rows.
+4. Keep the answer concise, direct, and easy for a non-technical user to read.
+5. Do not include markdown code fences.
+"""
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You summarize SQL query results accurately and concisely in plain English.",
+                },
+                {
+                    "role": "user",
+                    "content": prompt,
+                },
+            ],
+            temperature=0,
+        )
+
+        answer = response.choices[0].message.content
+        if not answer or not answer.strip():
+            raise ValueError("LLM returned an empty answer response")
+
+        return answer.strip()

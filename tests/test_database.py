@@ -8,6 +8,7 @@ from basewise.database import (
 )
 
 
+@pytest.mark.live_db
 def test_database_connection_success():
     db = Database()
     conn = db.connect()
@@ -25,6 +26,7 @@ def test_database_missing_url_raises():
     assert "not specified" in str(exc_info.value)
 
 
+@pytest.mark.live_db
 def test_database_invalid_credentials_raises_auth_error():
     invalid_url = "postgresql://postgres.nvovpmyzxxermklmpvuk:wrong_password@aws-1-ap-south-1.pooler.supabase.com:6543/postgres"
     db = Database(database_url=invalid_url)
