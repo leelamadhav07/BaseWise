@@ -2,7 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.schemas.query import QueryRequest, QueryResponse
+from app.schemas.query import ConfirmQueryRequest, QueryRequest, QueryResponse
 from app.services.query_service import QueryService
 
 
@@ -34,4 +34,25 @@ def process_query(
         raise HTTPException(
             status_code=400,
             detail=f"Failed to process query: {str(e)}"
+        )
+
+
+@router.post("/confirm", response_model=QueryResponse, response_model_exclude_none=True)
+def confirm_query(
+    request: ConfirmQueryRequest,
+    service: QueryService = Depends(get_query_service),
+):
+    try:
+        return service.confirm_query(request.confirmation_token)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(
+            status_code=400,
+            detail=str(e),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to confirm query: {str(e)}"
         )

@@ -45,16 +45,17 @@ USER QUESTION:
 RULES:
 1. Use ONLY tables and columns present in the provided schema.
 2. Never invent tables or columns.
-3. Generate PostgreSQL-compatible SQL.
+3. Generate PostgreSQL-compatible SQL for SELECT, INSERT, UPDATE, or DELETE requests.
 4. Generate only one SQL statement.
 5. Do not execute the query.
 6. Do not modify the database schema.
-7. Do not use INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, TRUNCATE,
-   GRANT, REVOKE, or other destructive statements.
-8. For this stage, generate read-only SQL only.
-9. Return ONLY the SQL query.
-10. Do not include markdown code fences.
-11. Do not include explanations.
+7. Never use DDL or privilege statements (DROP, ALTER, CREATE, TRUNCATE,
+   GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+8. For INSERT, UPDATE, and DELETE, include RETURNING * where appropriate so affected records can be verified.
+9. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE statements (never omit WHERE or use WHERE 1=1 / WHERE TRUE).
+10. Return ONLY the SQL query.
+11. Do not include markdown code fences.
+12. Do not include explanations.
 
 Return the SQL query now.
 """
@@ -63,7 +64,7 @@ Return the SQL query now.
             messages=[
                 {
                     "role": "system",
-                    "content": "You generate safe, valid PostgreSQL SQL queries."
+                    "content": "You generate safe, valid PostgreSQL SQL queries for read and controlled data-modification requests."
                 },
                 {
                     "role": "user",
@@ -101,6 +102,7 @@ Return the SQL query now.
         columns = list(result_preview.get("columns", []))
         raw_rows = list(result_preview.get("rows", []))
         row_count = result_preview.get("row_count", len(raw_rows))
+        rows_affected = result_preview.get("rows_affected")
         truncated = bool(result_preview.get("truncated", False))
 
         effective_max_rows = max(0, max_preview_rows)
@@ -108,13 +110,15 @@ Return the SQL query now.
             [_truncate_cell(cell, max_cell_chars) for cell in row]
             for row in raw_rows[:effective_max_rows]
         ]
-        bounded_preview = {
+        bounded_preview: dict[str, Any] = {
             "columns": columns,
             "rows": capped_rows,
             "row_count": row_count,
             "preview_row_count": len(capped_rows),
             "truncated": truncated or len(raw_rows) > effective_max_rows,
         }
+        if rows_affected is not None:
+            bounded_preview["rows_affected"] = rows_affected
         preview_json = json.dumps(bounded_preview, ensure_ascii=False, default=str)
 
         prompt = f"""
@@ -132,11 +136,12 @@ RESULT PREVIEW (JSON):
 {preview_json}
 
 RULES:
-1. Base your answer strictly on the provided result preview and row_count.
-2. Do not invent values not present in the preview.
-3. If truncated is true, briefly note that the summary reflects the returned/previewed subset of rows.
-4. Keep the answer concise, direct, and easy for a non-technical user to read.
-5. Do not include markdown code fences.
+1. Base your answer strictly on the provided result preview, row_count, and rows_affected (if present).
+2. For INSERT, UPDATE, or DELETE queries, clearly state how many rows were inserted, updated, or deleted alongside any returned rows.
+3. Do not invent values not present in the preview.
+4. If truncated is true, briefly note that the summary reflects the returned/previewed subset of rows.
+5. Keep the answer concise, direct, and easy for a non-technical user to read.
+6. Do not include markdown code fences.
 """
         response = self.client.chat.completions.create(
             model=self.model,

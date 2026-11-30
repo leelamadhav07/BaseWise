@@ -21,9 +21,10 @@ from app.services.sql_safety_service import SQLSafetyService
 
 
 class _FakeCursor:
-    def __init__(self, description, rows):
+    def __init__(self, description, rows, rowcount: int = -1):
         self.description = description
         self._rows = rows
+        self.rowcount = rowcount
 
     def execute(self, sql):
         pass
@@ -38,15 +39,18 @@ class _FakeCursor:
 class _FakeConnection:
     def __init__(self, cursor):
         self._cursor = cursor
+        self.autocommit = False
+        self.commits = 0
+        self.rollbacks = 0
 
     def cursor(self):
         return self._cursor
 
     def commit(self):
-        pass
+        self.commits += 1
 
     def rollback(self):
-        pass
+        self.rollbacks += 1
 
 
 class _FakeDatabase:
@@ -178,6 +182,9 @@ def test_post_query_unsafe_sql_omits_none_fields(client, monkeypatch):
     payload = response.json()
     assert payload["safe"] is False
     assert payload["sql"] == "DELETE FROM books;"
+    assert payload["risk_score"] == 100
+    assert payload["risk_level"] == "blocked"
+    assert payload["requires_confirmation"] is False
     assert "result" not in payload
     assert "answer" not in payload
     mock_exec.execute.assert_not_called()
@@ -262,3 +269,104 @@ def test_query_response_schema_alias_and_serialization():
     )
     serialized = json.loads(by_alias.model_dump_json(by_alias=True))
     assert serialized["schema"] == {"tables": {"u": {}}}
+
+
+def test_post_query_low_risk_insert_auto_commits(client, monkeypatch):
+    cursor = _FakeCursor(description=[("id",), ("name",)], rows=[(7, "Alice")], rowcount=1)
+    conn = _FakeConnection(cursor)
+    fake_db = _FakeDatabase(conn)
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {"tables": {"customers": {"columns": []}}}
+
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema_service)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "INSERT INTO customers (name) VALUES ('Alice') RETURNING id, name"
+    mock_llm.generate_answer.return_value = "Inserted 1 customer (Alice)."
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+    )
+    app.dependency_overrides[get_query_service] = lambda: service
+
+    response = client.post("/query/", json={"question": "Add customer Alice"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["safe"] is True
+    assert payload["risk_score"] == 25
+    assert payload["risk_level"] == "low"
+    assert payload["requires_confirmation"] is False
+    assert payload["result"]["rows_affected"] == 1
+    assert payload["answer"] == "Inserted 1 customer (Alice)."
+    assert conn.commits == 1
+    assert conn.rollbacks == 0
+
+
+def test_post_query_update_dry_run_and_confirm_endpoint(client, monkeypatch):
+    cursor = _FakeCursor(description=[("id",), ("city",)], rows=[(1, "Pune")], rowcount=1)
+    conn = _FakeConnection(cursor)
+    fake_db = _FakeDatabase(conn)
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {"tables": {"customers": {"columns": []}}}
+
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema_service)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "UPDATE customers SET city = 'Pune' WHERE id = 1 RETURNING id, city"
+    mock_llm.generate_answer.return_value = "Updated 1 customer record."
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+    )
+    app.dependency_overrides[get_query_service] = lambda: service
+
+    stage_resp = client.post("/query/", json={"question": "Move customer 1 to Pune"})
+    assert stage_resp.status_code == 200
+    staged = stage_resp.json()
+    assert staged["safe"] is True
+    assert staged["risk_score"] == 50
+    assert staged["risk_level"] == "medium"
+    assert staged["requires_confirmation"] is True
+    assert staged["estimated_rows_affected"] == 1
+    assert "result" not in staged
+    assert conn.rollbacks == 1
+    assert conn.commits == 0
+
+    confirm_resp = client.post(
+        "/query/confirm",
+        json={"confirmation_token": staged["confirmation_token"]},
+    )
+    assert confirm_resp.status_code == 200
+    confirmed = confirm_resp.json()
+    assert confirmed["requires_confirmation"] is False
+    assert confirmed["result"]["rows_affected"] == 1
+    assert confirmed["answer"] == "Updated 1 customer record."
+    assert conn.commits == 1
+
+    replay_resp = client.post(
+        "/query/confirm",
+        json={"confirmation_token": staged["confirmation_token"]},
+    )
+    assert replay_resp.status_code == 400
+    assert "Invalid" in replay_resp.json()["detail"]
+
+
+def test_post_query_confirm_invalid_token_returns_400(client, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test-dummy-key")
+    service = QueryService(
+        llm_service=MagicMock(),
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+    )
+    app.dependency_overrides[get_query_service] = lambda: service
+
+    resp = client.post("/query/confirm", json={"confirmation_token": "bogus-token"})
+    assert resp.status_code == 400
+    assert "Invalid" in resp.json()["detail"]

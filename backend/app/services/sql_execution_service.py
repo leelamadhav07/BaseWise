@@ -65,7 +65,7 @@ class SQLExecutionError(Exception):
 
 
 class SQLExecutionService:
-    """Handles execution of validated read-only SQL queries."""
+    """Handles guardrailed execution of validated SQL queries and DML dry-runs."""
 
     def __init__(
         self,
@@ -81,10 +81,14 @@ class SQLExecutionService:
         sql: str,
         max_rows: Optional[int] = None,
         statement_timeout_ms: Optional[int] = None,
+        is_mutation: bool = False,
+        dry_run: bool = False,
+        max_commit_rows: Optional[int] = None,
     ) -> dict:
         """
-        Executes a validated read-only SQL query against the connected database.
-        Returns a dictionary with columns, rows, row_count, truncated, and execution_time_ms.
+        Execute a validated SQL query against the connected database.
+        Supports transactional dry-runs (`dry_run=True`) and blast-radius caps
+        (`max_commit_rows`) that roll back before modifying persisted data.
         """
         effective_max_rows = self.max_rows if max_rows is None else max_rows
         if isinstance(effective_max_rows, bool) or not isinstance(effective_max_rows, int) or effective_max_rows <= 0:
@@ -98,12 +102,20 @@ class SQLExecutionService:
         if isinstance(effective_timeout_ms, bool) or not isinstance(effective_timeout_ms, int) or effective_timeout_ms < 0:
             raise ValueError("statement_timeout_ms must be a non-negative integer.")
 
+        if max_commit_rows is not None and (
+            isinstance(max_commit_rows, bool) or not isinstance(max_commit_rows, int) or max_commit_rows < 0
+        ):
+            raise ValueError("max_commit_rows must be a non-negative integer.")
+
         if not database.is_connected():
             database.connect()
 
         connection = database.connection
         if not connection:
             raise SQLExecutionError("Database connection is not available.")
+
+        if (dry_run or max_commit_rows is not None) and getattr(connection, "autocommit", False):
+            raise SQLExecutionError("Transactional mode (autocommit=False) is required for guarded DML execution.")
 
         cursor = None
         start_time = time_module.perf_counter()
@@ -125,17 +137,44 @@ class SQLExecutionService:
                 rows = []
                 truncated = False
 
-            # Cleanly commit read transaction to release locks and avoid hanging transactions
-            connection.commit()
+            raw_rowcount = getattr(cursor, "rowcount", None)
+            if is_mutation:
+                rows_affected = (
+                    raw_rowcount
+                    if isinstance(raw_rowcount, int) and not isinstance(raw_rowcount, bool) and raw_rowcount >= 0
+                    else len(rows)
+                )
+            else:
+                rows_affected = None
+
+            limit_exceeded = (
+                not dry_run
+                and max_commit_rows is not None
+                and rows_affected is not None
+                and rows_affected > max_commit_rows
+            )
+
+            if dry_run or limit_exceeded:
+                connection.rollback()
+            else:
+                # Commit transaction to release locks and persist approved mutations
+                connection.commit()
+
             execution_time_ms = round((time_module.perf_counter() - start_time) * 1000, 2)
 
-            return {
+            payload: dict[str, Any] = {
                 "columns": columns,
                 "rows": rows,
                 "row_count": len(rows),
                 "truncated": truncated,
                 "execution_time_ms": execution_time_ms,
             }
+            if is_mutation:
+                payload["rows_affected"] = rows_affected
+                if dry_run or limit_exceeded:
+                    payload["committed"] = False
+                    payload["limit_exceeded"] = limit_exceeded
+            return payload
         except psycopg2.Error as e:
             if connection:
                 try:

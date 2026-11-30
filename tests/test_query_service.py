@@ -163,6 +163,207 @@ def test_process_question_generate_answer_failure_falls_back_gracefully(monkeypa
     assert response["answer"] is None
 
 
+def test_process_question_low_risk_insert_auto_executes(monkeypatch):
+    fake_db, _ = _patch_dependencies(monkeypatch)
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "INSERT INTO books (title) VALUES ('Solaris') RETURNING id, title"
+    mock_llm.generate_answer.return_value = "Inserted 1 book ('Solaris')."
+
+    exec_result = {
+        "columns": ["id", "title"],
+        "rows": [[99, "Solaris"]],
+        "row_count": 1,
+        "truncated": False,
+        "execution_time_ms": 3.5,
+        "rows_affected": 1,
+    }
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = exec_result
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    response = service.process_question("Add Solaris to books")
+
+    mock_exec.execute.assert_called_once_with(
+        fake_db,
+        "INSERT INTO books (title) VALUES ('Solaris') RETURNING id, title",
+        is_mutation=True,
+        max_commit_rows=50,
+    )
+    assert response["safe"] is True
+    assert response["requires_confirmation"] is False
+    assert response["risk_score"] == 25
+    assert response["risk_level"] == "low"
+    assert response["result"] == exec_result
+    assert response["answer"] == "Inserted 1 book ('Solaris')."
+
+
+def test_process_question_low_risk_insert_exceeding_max_auto_rows_requires_confirmation(monkeypatch):
+    fake_db, _ = _patch_dependencies(monkeypatch)
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "INSERT INTO books (title) VALUES ('A'), ('B')"
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "execution_time_ms": 5.0,
+        "rows_affected": 75,
+        "committed": False,
+        "limit_exceeded": True,
+    }
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    response = service.process_question("Bulk add 75 books")
+
+    mock_exec.execute.assert_called_once_with(
+        fake_db,
+        "INSERT INTO books (title) VALUES ('A'), ('B')",
+        is_mutation=True,
+        max_commit_rows=50,
+    )
+    mock_llm.generate_answer.assert_not_called()
+    assert response["safe"] is True
+    assert response["requires_confirmation"] is True
+    assert response["confirmation_token"]
+    assert response["estimated_rows_affected"] == 75
+    assert response["result"] is None
+
+
+def test_process_question_high_risk_dml_runs_dry_run_then_confirms(monkeypatch):
+    fake_db, _ = _patch_dependencies(monkeypatch)
+    mock_llm = MagicMock()
+    sql = "DELETE FROM books WHERE id = 5 RETURNING id"
+    mock_llm.generate_sql.return_value = sql
+    mock_llm.generate_answer.return_value = "Deleted 1 book (id=5)."
+
+    mock_exec = MagicMock()
+    mock_exec.execute.side_effect = [
+        {
+            "columns": ["id"],
+            "rows": [[5]],
+            "row_count": 1,
+            "truncated": False,
+            "execution_time_ms": 2.1,
+            "rows_affected": 1,
+            "committed": False,
+            "limit_exceeded": False,
+        },
+        {
+            "columns": ["id"],
+            "rows": [[5]],
+            "row_count": 1,
+            "truncated": False,
+            "execution_time_ms": 2.4,
+            "rows_affected": 1,
+        },
+    ]
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    staged = service.process_question("Delete book 5")
+
+    assert staged["safe"] is True
+    assert staged["risk_score"] == 75
+    assert staged["risk_level"] == "high"
+    assert staged["requires_confirmation"] is True
+    assert staged["estimated_rows_affected"] == 1
+    assert staged["result"] is None
+    token = staged["confirmation_token"]
+    assert token
+
+    mock_exec.execute.assert_called_once_with(
+        fake_db,
+        sql,
+        is_mutation=True,
+        dry_run=True,
+    )
+
+    confirmed = service.confirm_query(token)
+    assert mock_exec.execute.call_count == 2
+    assert mock_exec.execute.call_args_list[1].args == (fake_db, sql)
+    assert mock_exec.execute.call_args_list[1].kwargs == {"is_mutation": True}
+    assert confirmed["requires_confirmation"] is False
+    assert confirmed["result"]["rows_affected"] == 1
+    assert confirmed["answer"] == "Deleted 1 book (id=5)."
+
+    # Single-use token cannot be replayed
+    with pytest.raises(ValueError, match="Invalid"):
+        service.confirm_query(token)
+
+
+def test_confirm_query_rejects_invalid_and_expired_tokens(monkeypatch):
+    _patch_dependencies(monkeypatch)
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "UPDATE books SET title = 'New' WHERE id = 1"
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "execution_time_ms": 1.0,
+        "rows_affected": 1,
+        "committed": False,
+        "limit_exceeded": False,
+    }
+
+    now = [100.0]
+    monkeypatch.setattr(query_service_module.time, "monotonic", lambda: now[0])
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        confirmation_ttl_seconds=300,
+    )
+    staged = service.process_question("Update book 1")
+    token = staged["confirmation_token"]
+
+    with pytest.raises(ValueError, match="Invalid"):
+        service.confirm_query("non-existent-token")
+
+    now[0] = 401.0  # past 300s TTL
+    with pytest.raises(ValueError, match="Invalid, expired"):
+        service.confirm_query(token)
+
+
+def test_mutation_zero_rows_affected_returns_deterministic_answer(monkeypatch):
+    _patch_dependencies(monkeypatch)
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "INSERT INTO books (title) SELECT title FROM books WHERE id = -99"
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "execution_time_ms": 1.0,
+        "rows_affected": 0,
+    }
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        auto_execute_max_risk=100,
+    )
+    response = service.process_question("Copy missing book")
+    mock_llm.generate_answer.assert_not_called()
+    assert "No rows were affected" in response["answer"]
+
+
 class _FakeSchemaCursor:
     def __init__(self, responses, fail_on_call=None):
         self._responses = list(responses)

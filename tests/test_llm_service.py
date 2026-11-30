@@ -53,6 +53,7 @@ def test_generate_sql_strips_fences_and_passes_context(monkeypatch, raw_sql, exp
     user_prompt = call_kwargs["messages"][1]["content"]
     assert "List customers" in user_prompt
     assert "customers" in user_prompt
+    assert "INSERT, UPDATE, or DELETE" in user_prompt
 
 
 @pytest.mark.parametrize("empty_content", ["", None])
@@ -138,3 +139,27 @@ def test_generate_answer_empty_response_raises(monkeypatch, empty_answer):
             sql="SELECT count(*) FROM books",
             result_preview={"columns": ["count"], "rows": [[5]], "row_count": 1, "truncated": False},
         )
+
+
+def test_generate_answer_includes_rows_affected_for_mutations(monkeypatch):
+    service, mock_client, _ = _create_service_with_mock_groq(
+        monkeypatch, "Updated 2 customer records."
+    )
+    answer = service.generate_answer(
+        question="Update city for Alice",
+        sql="UPDATE customers SET city = 'Pune' WHERE name = 'Alice' RETURNING id, city",
+        result_preview={
+            "columns": ["id", "city"],
+            "rows": [[1, "Pune"], [2, "Pune"]],
+            "row_count": 2,
+            "rows_affected": 2,
+            "truncated": False,
+        },
+    )
+
+    assert answer == "Updated 2 customer records."
+    user_prompt = mock_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+    preview_json_str = user_prompt.split("RESULT PREVIEW (JSON):\n", 1)[1].split("\n\nRULES:", 1)[0]
+    preview_payload = json.loads(preview_json_str)
+    assert preview_payload["rows_affected"] == 2
+    assert "inserted, updated, or deleted" in user_prompt

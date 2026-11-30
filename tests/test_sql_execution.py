@@ -17,10 +17,11 @@ from app.services.sql_execution_service import (
 class FakeCursor:
     """In-memory fake psycopg2 cursor for offline execution tests."""
 
-    def __init__(self, description=None, rows=None, error_on_execute=None):
+    def __init__(self, description=None, rows=None, error_on_execute=None, rowcount: int = -1):
         self.description = description
         self._rows = list(rows or [])
         self._error_on_execute = error_on_execute
+        self.rowcount = rowcount
         self.execute_calls: list[str] = []
         self.fetchmany_calls: list[int] = []
         self.closed = False
@@ -41,8 +42,9 @@ class FakeCursor:
 class FakeConnection:
     """In-memory fake psycopg2 connection tracking commits and rollbacks."""
 
-    def __init__(self, cursor_obj: FakeCursor):
+    def __init__(self, cursor_obj: FakeCursor, autocommit: bool = False):
         self._cursor = cursor_obj
+        self.autocommit = autocommit
         self.committed = 0
         self.rolled_back = 0
 
@@ -285,3 +287,96 @@ def test_normalize_cell_and_execute_json_safe_serialization():
     assert '"NaN"' in serialized
     assert '"Infinity"' in serialized
     assert '"-Infinity"' in serialized
+
+
+def test_execute_mutation_returns_rows_affected_and_returning_rows():
+    cursor = FakeCursor(
+        description=[("id",), ("name",)],
+        rows=[(10, "Alice")],
+        rowcount=1,
+    )
+    conn = FakeConnection(cursor)
+    result = SQLExecutionService().execute(
+        FakeDatabase(conn),
+        "INSERT INTO customers (name) VALUES ('Alice') RETURNING id, name",
+        is_mutation=True,
+    )
+
+    assert result["columns"] == ["id", "name"]
+    assert result["rows"] == [[10, "Alice"]]
+    assert result["row_count"] == 1
+    assert result["rows_affected"] == 1
+    assert conn.committed == 1
+    assert conn.rolled_back == 0
+
+    no_returning_cursor = FakeCursor(description=None, rows=[], rowcount=3)
+    no_returning_conn = FakeConnection(no_returning_cursor)
+    no_ret_result = SQLExecutionService().execute(
+        FakeDatabase(no_returning_conn),
+        "UPDATE customers SET active = true WHERE city = 'Delhi'",
+        is_mutation=True,
+    )
+    assert no_ret_result["columns"] == []
+    assert no_ret_result["rows"] == []
+    assert no_ret_result["row_count"] == 0
+    assert no_ret_result["rows_affected"] == 3
+    assert no_returning_conn.committed == 1
+
+
+def test_execute_dry_run_always_rolls_back():
+    cursor = FakeCursor(description=[("id",)], rows=[(1,), (2,)], rowcount=2)
+    conn = FakeConnection(cursor)
+    result = SQLExecutionService().execute(
+        FakeDatabase(conn),
+        "DELETE FROM customers WHERE city = 'Old'",
+        is_mutation=True,
+        dry_run=True,
+    )
+
+    assert result["rows_affected"] == 2
+    assert result["committed"] is False
+    assert result["limit_exceeded"] is False
+    assert conn.committed == 0
+    assert conn.rolled_back == 1
+    assert cursor.closed is True
+
+
+def test_execute_max_commit_rows_rolls_back_when_exceeded():
+    high_cursor = FakeCursor(description=None, rows=[], rowcount=51)
+    high_conn = FakeConnection(high_cursor)
+    high_res = SQLExecutionService().execute(
+        FakeDatabase(high_conn),
+        "INSERT INTO customers (name) VALUES ...",
+        is_mutation=True,
+        max_commit_rows=50,
+    )
+    assert high_res["rows_affected"] == 51
+    assert high_res["committed"] is False
+    assert high_res["limit_exceeded"] is True
+    assert high_conn.committed == 0
+    assert high_conn.rolled_back == 1
+
+    ok_cursor = FakeCursor(description=None, rows=[], rowcount=50)
+    ok_conn = FakeConnection(ok_cursor)
+    ok_res = SQLExecutionService().execute(
+        FakeDatabase(ok_conn),
+        "INSERT INTO customers (name) VALUES ...",
+        is_mutation=True,
+        max_commit_rows=50,
+    )
+    assert ok_res["rows_affected"] == 50
+    assert "limit_exceeded" not in ok_res
+    assert ok_conn.committed == 1
+    assert ok_conn.rolled_back == 0
+
+
+def test_execute_dry_run_rejects_autocommit_connection():
+    cursor = FakeCursor(description=None, rows=[], rowcount=1)
+    conn = FakeConnection(cursor, autocommit=True)
+    with pytest.raises(SQLExecutionError, match="autocommit=False"):
+        SQLExecutionService().execute(
+            FakeDatabase(conn),
+            "DELETE FROM customers WHERE id = 1",
+            is_mutation=True,
+            dry_run=True,
+        )

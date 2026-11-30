@@ -1,5 +1,8 @@
 import logging
-from typing import Optional
+import secrets
+import threading
+import time
+from typing import Any, Optional
 
 from app.dependencies.database import get_database
 from app.services.schema_service import SchemaService
@@ -10,6 +13,11 @@ from app.services.sql_execution_service import SQLExecutionService, SQLExecution
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_AUTO_EXECUTE_MAX_RISK = 40
+DEFAULT_MAX_AUTO_ROWS = 50
+DEFAULT_CONFIRMATION_TTL_SECONDS = 300
+DML_OPERATIONS = {"INSERT", "UPDATE", "DELETE"}
+
 
 class QueryService:
     def __init__(
@@ -17,10 +25,18 @@ class QueryService:
         llm_service: Optional[LLMService] = None,
         sql_safety_service: Optional[SQLSafetyService] = None,
         sql_execution_service: Optional[SQLExecutionService] = None,
+        auto_execute_max_risk: int = DEFAULT_AUTO_EXECUTE_MAX_RISK,
+        max_auto_rows: int = DEFAULT_MAX_AUTO_ROWS,
+        confirmation_ttl_seconds: int = DEFAULT_CONFIRMATION_TTL_SECONDS,
     ):
         self.llm_service = llm_service or LLMService()
         self.sql_safety_service = sql_safety_service or SQLSafetyService()
         self.sql_execution_service = sql_execution_service or SQLExecutionService()
+        self.auto_execute_max_risk = auto_execute_max_risk
+        self.max_auto_rows = max_auto_rows
+        self.confirmation_ttl_seconds = confirmation_ttl_seconds
+        self._pending_confirmations: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
 
     def process_question(self, question: str) -> dict:
         database = get_database()
@@ -29,59 +45,278 @@ class QueryService:
 
         sql = self.llm_service.generate_sql(
             question=question,
-            schema=schema
+            schema=schema,
         )
 
-        is_safe, message = self.sql_safety_service.validate(sql)
-        if not is_safe:
+        assessment = self._assess_sql(sql)
+        if not assessment["safe"]:
             # Query rejected by security validation layer: DO NOT execute against database
-            return {
-                "question": question,
-                "sql": sql,
-                "safe": False,
-                "message": message,
-                "result": None,
-                "answer": None,
-            }
+            return self._build_response(
+                question=question,
+                sql=sql,
+                safe=False,
+                message=assessment["message"],
+                assessment=assessment,
+            )
 
-        # SQL passed safety checks: execute query
-        try:
-            result = self.sql_execution_service.execute(database, sql)
-        except SQLExecutionError as e:
-            return {
-                "question": question,
-                "sql": sql,
-                "safe": True,
-                "message": str(e),
-                "result": None,
-                "answer": None,
-            }
+        operation = assessment["operation"]
+        is_mutation = operation in DML_OPERATIONS
+        risk_score = assessment["risk_score"]
 
-        row_count = result.get("row_count", 0)
-        if row_count == 0:
-            answer: Optional[str] = "No matching rows were found for your query."
-        else:
-            result_preview = {
-                "columns": result.get("columns", []),
-                "rows": result.get("rows", [])[:DEFAULT_MAX_PREVIEW_ROWS],
-                "row_count": row_count,
-                "truncated": result.get("truncated", False),
-            }
+        # High/medium-risk mutations (> auto_execute_max_risk) require a dry-run and confirmation
+        if risk_score > self.auto_execute_max_risk:
             try:
-                answer = self.llm_service.generate_answer(
+                dry_result = self.sql_execution_service.execute(
+                    database,
+                    sql,
+                    is_mutation=True,
+                    dry_run=True,
+                )
+            except SQLExecutionError as e:
+                return self._build_response(
                     question=question,
                     sql=sql,
-                    result_preview=result_preview,
+                    safe=True,
+                    message=str(e),
+                    assessment=assessment,
                 )
-            except Exception as exc:
-                logger.warning("Failed to generate natural-language answer: %s", exc)
-                answer = None
 
+            estimated_rows = int(dry_result.get("rows_affected") or 0)
+            token = self._store_confirmation(
+                question=question,
+                sql=sql,
+                assessment=assessment,
+                estimated_rows_affected=estimated_rows,
+            )
+            prompt_msg = (
+                f"Confirmation required before executing {operation} "
+                f"(risk level: {assessment['risk_level']}, score: {risk_score}). "
+                f"Dry-run estimated {estimated_rows} row(s) affected."
+            )
+            return self._build_response(
+                question=question,
+                sql=sql,
+                safe=True,
+                message=prompt_msg,
+                assessment=assessment,
+                requires_confirmation=True,
+                confirmation_token=token,
+                estimated_rows_affected=estimated_rows,
+            )
+
+        # Low-risk query (<= auto_execute_max_risk): execute directly (with blast-radius cap for DML)
+        try:
+            if is_mutation:
+                result = self.sql_execution_service.execute(
+                    database,
+                    sql,
+                    is_mutation=True,
+                    max_commit_rows=self.max_auto_rows,
+                )
+            else:
+                result = self.sql_execution_service.execute(database, sql)
+        except SQLExecutionError as e:
+            return self._build_response(
+                question=question,
+                sql=sql,
+                safe=True,
+                message=str(e),
+                assessment=assessment,
+            )
+
+        if result.get("limit_exceeded"):
+            estimated_rows = int(result.get("rows_affected") or 0)
+            token = self._store_confirmation(
+                question=question,
+                sql=sql,
+                assessment=assessment,
+                estimated_rows_affected=estimated_rows,
+            )
+            prompt_msg = (
+                f"Confirmation required: {operation} would affect {estimated_rows} row(s), "
+                f"exceeding the auto-execute limit of {self.max_auto_rows}."
+            )
+            return self._build_response(
+                question=question,
+                sql=sql,
+                safe=True,
+                message=prompt_msg,
+                assessment=assessment,
+                requires_confirmation=True,
+                confirmation_token=token,
+                estimated_rows_affected=estimated_rows,
+            )
+
+        clean_result = self._strip_internal_execution_keys(result)
+        answer = self._build_answer(question, sql, operation, clean_result)
+        return self._build_response(
+            question=question,
+            sql=sql,
+            safe=True,
+            message=assessment["message"],
+            assessment=assessment,
+            result=clean_result,
+            answer=answer,
+        )
+
+    def confirm_query(self, confirmation_token: str) -> dict:
+        """Execute a previously staged query using its single-use, non-expired token."""
+        if not confirmation_token or not confirmation_token.strip():
+            raise ValueError("Confirmation token is required.")
+
+        now = time.monotonic()
+        with self._lock:
+            self._prune_expired_locked(now)
+            entry = self._pending_confirmations.pop(confirmation_token, None)
+
+        if entry is None:
+            raise ValueError("Invalid, expired, or already used confirmation token.")
+
+        if now > entry["expires_at"]:
+            raise ValueError("Confirmation token has expired.")
+
+        sql = entry["sql"]
+        question = entry["question"]
+        assessment = entry["assessment"]
+        operation = assessment["operation"]
+        is_mutation = operation in DML_OPERATIONS
+
+        database = get_database()
+        try:
+            if is_mutation:
+                result = self.sql_execution_service.execute(
+                    database,
+                    sql,
+                    is_mutation=True,
+                )
+            else:
+                result = self.sql_execution_service.execute(database, sql)
+        except SQLExecutionError as e:
+            return self._build_response(
+                question=question,
+                sql=sql,
+                safe=True,
+                message=str(e),
+                assessment=assessment,
+                estimated_rows_affected=entry["estimated_rows_affected"],
+            )
+
+        clean_result = self._strip_internal_execution_keys(result)
+        answer = self._build_answer(question, sql, operation, clean_result)
+        return self._build_response(
+            question=question,
+            sql=sql,
+            safe=True,
+            message=f"Confirmed {operation} query executed successfully.",
+            assessment=assessment,
+            result=clean_result,
+            answer=answer,
+            estimated_rows_affected=entry["estimated_rows_affected"],
+        )
+
+    def _assess_sql(self, sql: str) -> dict[str, Any]:
+        if hasattr(self.sql_safety_service, "assess_risk"):
+            return self.sql_safety_service.assess_risk(sql)
+        is_safe, message = self.sql_safety_service.validate(sql)
+        return {
+            "safe": is_safe,
+            "message": message,
+            "operation": "SELECT" if is_safe else "BLOCKED",
+            "risk_score": 5 if is_safe else 100,
+            "risk_level": "low" if is_safe else "blocked",
+            "risk_reasons": [message],
+        }
+
+    def _store_confirmation(
+        self,
+        question: str,
+        sql: str,
+        assessment: dict[str, Any],
+        estimated_rows_affected: int,
+    ) -> str:
+        token = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        with self._lock:
+            self._prune_expired_locked(now)
+            self._pending_confirmations[token] = {
+                "question": question,
+                "sql": sql,
+                "assessment": assessment,
+                "estimated_rows_affected": estimated_rows_affected,
+                "expires_at": now + self.confirmation_ttl_seconds,
+            }
+        return token
+
+    def _prune_expired_locked(self, now: float) -> None:
+        expired = [k for k, v in self._pending_confirmations.items() if now > v["expires_at"]]
+        for key in expired:
+            self._pending_confirmations.pop(key, None)
+
+    @staticmethod
+    def _strip_internal_execution_keys(result: dict[str, Any]) -> dict[str, Any]:
+        if "committed" not in result and "limit_exceeded" not in result:
+            return result
+        return {k: v for k, v in result.items() if k not in {"committed", "limit_exceeded"}}
+
+    def _build_answer(
+        self,
+        question: str,
+        sql: str,
+        operation: str,
+        result: dict[str, Any],
+    ) -> Optional[str]:
+        row_count = result.get("row_count", 0)
+        rows_affected = result.get("rows_affected")
+
+        if rows_affected is None and row_count == 0:
+            return "No matching rows were found for your query."
+
+        if rows_affected is not None and rows_affected == 0 and row_count == 0:
+            return f"No rows were affected by the {operation} operation."
+
+        result_preview: dict[str, Any] = {
+            "columns": result.get("columns", []),
+            "rows": result.get("rows", [])[:DEFAULT_MAX_PREVIEW_ROWS],
+            "row_count": row_count,
+            "truncated": result.get("truncated", False),
+        }
+        if rows_affected is not None:
+            result_preview["rows_affected"] = rows_affected
+
+        try:
+            return self.llm_service.generate_answer(
+                question=question,
+                sql=sql,
+                result_preview=result_preview,
+            )
+        except Exception as exc:
+            logger.warning("Failed to generate natural-language answer: %s", exc)
+            return None
+
+    @staticmethod
+    def _build_response(
+        question: str,
+        sql: str,
+        safe: bool,
+        message: str,
+        assessment: dict[str, Any],
+        result: Optional[dict[str, Any]] = None,
+        answer: Optional[str] = None,
+        requires_confirmation: bool = False,
+        confirmation_token: Optional[str] = None,
+        estimated_rows_affected: Optional[int] = None,
+    ) -> dict[str, Any]:
         return {
             "question": question,
             "sql": sql,
-            "safe": True,
+            "safe": safe,
             "message": message,
             "result": result,
             "answer": answer,
-        }
+            "risk_score": assessment.get("risk_score"),
+            "risk_level": assessment.get("risk_level"),
+            "risk_reasons": assessment.get("risk_reasons"),
+            "requires_confirmation": requires_confirmation,
+            "confirmation_token": confirmation_token,
+            "estimated_rows_affected": estimated_rows_affected,
+        }
