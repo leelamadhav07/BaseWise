@@ -60,7 +60,7 @@ class QueryService:
         self._pending_confirmations: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
 
-    def process_question(self, question: str) -> dict:
+    def process_question(self, question: str, user_id: Optional[int] = None) -> dict:
         database = get_database()
         schema_service = SchemaService(database)
         schema = schema_service.get_schema()
@@ -80,7 +80,7 @@ class QueryService:
                 message=assessment["message"],
                 assessment=assessment,
             )
-            self._record_history_safe(response, status="blocked")
+            self._record_history_safe(response, status="blocked", user_id=user_id)
             return response
 
         operation = assessment["operation"]
@@ -104,7 +104,7 @@ class QueryService:
                     message=str(e),
                     assessment=assessment,
                 )
-                self._record_history_safe(response, status="error")
+                self._record_history_safe(response, status="error", user_id=user_id)
                 return response
 
             estimated_rows = int(dry_result.get("rows_affected") or 0)
@@ -113,6 +113,7 @@ class QueryService:
                 sql=sql,
                 assessment=assessment,
                 estimated_rows_affected=estimated_rows,
+                user_id=user_id,
             )
             prompt_msg = (
                 f"Confirmation required before executing {operation} "
@@ -129,7 +130,7 @@ class QueryService:
                 confirmation_token=token,
                 estimated_rows_affected=estimated_rows,
             )
-            self._record_history_safe(response, status="confirmation_required")
+            self._record_history_safe(response, status="confirmation_required", user_id=user_id)
             return response
 
         # Low-risk query (<= auto_execute_max_risk): execute directly (with blast-radius cap for DML)
@@ -151,7 +152,7 @@ class QueryService:
                 message=str(e),
                 assessment=assessment,
             )
-            self._record_history_safe(response, status="error")
+            self._record_history_safe(response, status="error", user_id=user_id)
             return response
 
         if result.get("limit_exceeded"):
@@ -161,6 +162,7 @@ class QueryService:
                 sql=sql,
                 assessment=assessment,
                 estimated_rows_affected=estimated_rows,
+                user_id=user_id,
             )
             prompt_msg = (
                 f"Confirmation required: {operation} would affect {estimated_rows} row(s), "
@@ -176,7 +178,7 @@ class QueryService:
                 confirmation_token=token,
                 estimated_rows_affected=estimated_rows,
             )
-            self._record_history_safe(response, status="confirmation_required")
+            self._record_history_safe(response, status="confirmation_required", user_id=user_id)
             return response
 
         clean_result = self._strip_internal_execution_keys(result)
@@ -190,10 +192,10 @@ class QueryService:
             result=clean_result,
             answer=answer,
         )
-        self._record_history_safe(response, status="executed")
+        self._record_history_safe(response, status="executed", user_id=user_id)
         return response
 
-    def confirm_query(self, confirmation_token: str) -> dict:
+    def confirm_query(self, confirmation_token: str, user_id: Optional[int] = None) -> dict:
         """Execute a previously staged query using its single-use, non-expired token."""
         if not confirmation_token or not confirmation_token.strip():
             raise ValueError("Confirmation token is required.")
@@ -201,10 +203,13 @@ class QueryService:
         now = time.monotonic()
         with self._lock:
             self._prune_expired_locked(now)
-            entry = self._pending_confirmations.pop(confirmation_token, None)
-
-        if entry is None:
-            raise ValueError("Invalid, expired, or already used confirmation token.")
+            entry = self._pending_confirmations.get(confirmation_token)
+            if entry is None:
+                raise ValueError("Invalid, expired, or already used confirmation token.")
+            owner_id = entry.get("user_id")
+            if owner_id is not None and owner_id != user_id:
+                raise LookupError("Confirmation token not found.")
+            self._pending_confirmations.pop(confirmation_token, None)
 
         if now > entry["expires_at"]:
             raise ValueError("Confirmation token has expired.")
@@ -234,7 +239,7 @@ class QueryService:
                 assessment=assessment,
                 estimated_rows_affected=entry["estimated_rows_affected"],
             )
-            self._record_history_safe(response, status="error")
+            self._record_history_safe(response, status="error", user_id=user_id)
             return response
 
         clean_result = self._strip_internal_execution_keys(result)
@@ -249,21 +254,27 @@ class QueryService:
             answer=answer,
             estimated_rows_affected=entry["estimated_rows_affected"],
         )
-        self._record_history_safe(response, status="confirmed")
+        self._record_history_safe(response, status="confirmed", user_id=user_id)
         return response
 
-    def rerun_history_entry(self, entry_id: int) -> dict:
+    def rerun_history_entry(self, entry_id: int, user_id: Optional[int] = None) -> dict:
         """Re-run a historical query entry through the full guardrailed pipeline."""
-        entry = self.history_service.get_entry(entry_id)
+        entry = self.history_service.get_entry(entry_id, user_id=user_id)
         if entry is None:
             raise LookupError(f"History entry {entry_id} not found.")
-        return self.process_question(entry["question"])
+        return self.process_question(entry["question"], user_id=user_id)
 
-    def _record_history_safe(self, response: dict[str, Any], status: str) -> None:
+    def _record_history_safe(
+        self,
+        response: dict[str, Any],
+        status: str,
+        user_id: Optional[int] = None,
+    ) -> None:
         """Persist a query outcome without blocking or failing the active response."""
         try:
             result = response.get("result")
             self.history_service.record_entry(
+                user_id=user_id,
                 question=response["question"],
                 sql=response.get("sql"),
                 safe=bool(response.get("safe", False)),
@@ -299,12 +310,14 @@ class QueryService:
         sql: str,
         assessment: dict[str, Any],
         estimated_rows_affected: int,
+        user_id: Optional[int] = None,
     ) -> str:
         token = secrets.token_urlsafe(24)
         now = time.monotonic()
         with self._lock:
             self._prune_expired_locked(now)
             self._pending_confirmations[token] = {
+                "user_id": user_id,
                 "question": question,
                 "sql": sql,
                 "assessment": assessment,

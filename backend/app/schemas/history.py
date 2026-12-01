@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class HistoryEntrySummary(BaseModel):
     id: int
+    user_id: Optional[int] = None
     question: str
     sql: Optional[str] = None
     safe: bool

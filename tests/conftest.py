@@ -1,7 +1,14 @@
 import pytest
 
+from app.dependencies.auth import get_auth_rate_limiter
+
 
 @pytest.fixture(autouse=True)
-def isolated_history_db(monkeypatch, tmp_path):
-    """Ensure every offline test uses an isolated temporary SQLite history DB."""
-    monkeypatch.setenv("HISTORY_DB_PATH", str(tmp_path / "test_history.db"))
+def isolated_test_env(monkeypatch, tmp_path):
+    """Ensure every offline test uses isolated temp SQLite DBs, test JWT secret, and clean rate limiter."""
+    db_file = str(tmp_path / "test_history.db")
+    monkeypatch.setenv("HISTORY_DB_PATH", db_file)
+    monkeypatch.setenv("AUTH_DB_PATH", db_file)
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-chars-long")
+    get_auth_rate_limiter().reset()

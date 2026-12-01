@@ -2,7 +2,9 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.dependencies.auth import get_current_active_user
 from app.routers.query import get_query_service
+from app.schemas.auth import UserResponse
 from app.schemas.history import HistoryEntryDetail, HistoryListResponse
 from app.schemas.query import QueryResponse
 from app.services.history_service import HistoryService
@@ -25,6 +27,7 @@ def list_history(
     offset: int = 0,
     search: Optional[str] = None,
     status: Optional[str] = None,
+    current_user: UserResponse = Depends(get_current_active_user),
     history_service: HistoryService = Depends(get_history_service),
 ):
     return history_service.list_entries(
@@ -32,15 +35,17 @@ def list_history(
         offset=offset,
         search=search,
         status=status,
+        user_id=current_user.id,
     )
 
 
 @router.get("/{entry_id}", response_model=HistoryEntryDetail)
 def get_history_entry(
     entry_id: int,
+    current_user: UserResponse = Depends(get_current_active_user),
     history_service: HistoryService = Depends(get_history_service),
 ):
-    entry = history_service.get_entry(entry_id)
+    entry = history_service.get_entry(entry_id, user_id=current_user.id)
     if entry is None:
         raise HTTPException(
             status_code=404,
@@ -52,9 +57,10 @@ def get_history_entry(
 @router.delete("/{entry_id}")
 def delete_history_entry(
     entry_id: int,
+    current_user: UserResponse = Depends(get_current_active_user),
     history_service: HistoryService = Depends(get_history_service),
 ):
-    deleted = history_service.delete_entry(entry_id)
+    deleted = history_service.delete_entry(entry_id, user_id=current_user.id)
     if not deleted:
         raise HTTPException(
             status_code=404,
@@ -66,10 +72,11 @@ def delete_history_entry(
 @router.post("/{entry_id}/rerun", response_model=QueryResponse, response_model_exclude_none=True)
 def rerun_history_entry(
     entry_id: int,
+    current_user: UserResponse = Depends(get_current_active_user),
     service: QueryService = Depends(get_query_service),
 ):
     try:
-        return service.rerun_history_entry(entry_id)
+        return service.rerun_history_entry(entry_id, user_id=current_user.id)
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except HTTPException:

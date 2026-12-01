@@ -11,8 +11,10 @@ from fastapi.testclient import TestClient
 from psycopg2.extras import NumericRange
 import pytest
 
+from app.dependencies.auth import get_current_active_user
 from app.main import app
 from app.routers.query import get_query_service
+from app.schemas.auth import UserResponse
 from app.schemas.query import QueryExecutionResult, QueryResponse
 from app.services import query_service as query_service_module
 from app.services.query_service import QueryService
@@ -63,6 +65,15 @@ class _FakeDatabase:
 
 @pytest.fixture
 def client():
+    app.dependency_overrides[get_current_active_user] = lambda: UserResponse(
+        id=1,
+        email="analyst@example.com",
+        full_name="Test Analyst",
+        role="analyst",
+        is_active=True,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
     try:
         yield TestClient(app)
     finally:

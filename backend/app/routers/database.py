@@ -1,5 +1,7 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from app.dependencies.auth import get_current_active_user
+from app.schemas.auth import UserResponse
 from app.schemas.database import (
     DatabaseConnectionRequest,
     DatabaseConnectionResponse
@@ -19,7 +21,10 @@ router = APIRouter(
     "/connect",
     response_model=DatabaseConnectionResponse
 )
-def connect_database(request: DatabaseConnectionRequest):
+def connect_database(
+    request: DatabaseConnectionRequest,
+    _current_user: UserResponse = Depends(get_current_active_user),
+):
 
     try:
         db_url = request.database_url

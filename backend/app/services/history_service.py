@@ -82,6 +82,7 @@ class HistoryService:
                         """
                         CREATE TABLE IF NOT EXISTS query_history (
                             id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            user_id INTEGER,
                             question TEXT NOT NULL,
                             sql TEXT,
                             safe INTEGER NOT NULL,
@@ -98,10 +99,22 @@ class HistoryService:
                         );
                         """
                     )
+                    existing_columns = {
+                        col["name"]
+                        for col in conn.execute("PRAGMA table_info(query_history);").fetchall()
+                    }
+                    if "user_id" not in existing_columns:
+                        conn.execute("ALTER TABLE query_history ADD COLUMN user_id INTEGER;")
                     conn.execute(
                         """
                         CREATE INDEX IF NOT EXISTS idx_query_history_created_at
                         ON query_history (created_at DESC, id DESC);
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_query_history_user_created_at
+                        ON query_history (user_id, created_at DESC, id DESC);
                         """
                     )
                     conn.execute(
@@ -120,6 +133,7 @@ class HistoryService:
         sql: Optional[str],
         safe: bool,
         status: str,
+        user_id: Optional[int] = None,
         risk_score: Optional[int] = None,
         risk_level: Optional[str] = None,
         row_count: Optional[int] = None,
@@ -140,6 +154,7 @@ class HistoryService:
                     cursor = conn.execute(
                         """
                         INSERT INTO query_history (
+                            user_id,
                             question,
                             sql,
                             safe,
@@ -153,9 +168,10 @@ class HistoryService:
                             message,
                             result_preview_json,
                             created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         (
+                            user_id,
                             question,
                             sql,
                             1 if safe else 0,
@@ -187,6 +203,7 @@ class HistoryService:
         offset: int = 0,
         search: Optional[str] = None,
         status: Optional[str] = None,
+        user_id: Optional[int] = None,
     ) -> dict[str, Any]:
         """Return paginated query history summaries matching optional filters."""
         clamped_limit = max(1, min(int(limit), 100))
@@ -194,6 +211,10 @@ class HistoryService:
 
         where_clauses: list[str] = []
         params: list[Any] = []
+
+        if user_id is not None:
+            where_clauses.append("user_id = ?")
+            params.append(user_id)
 
         if status is not None and status.strip():
             where_clauses.append("status = ?")
@@ -222,6 +243,7 @@ class HistoryService:
                 f"""
                 SELECT
                     id,
+                    user_id,
                     question,
                     sql,
                     safe,
@@ -254,14 +276,24 @@ class HistoryService:
             "has_more": has_more,
         }
 
-    def get_entry(self, entry_id: int) -> Optional[dict[str, Any]]:
+    def get_entry(
+        self,
+        entry_id: int,
+        user_id: Optional[int] = None,
+    ) -> Optional[dict[str, Any]]:
         """Fetch a single history entry with its parsed result preview."""
         conn = self._connect()
         try:
-            row = conn.execute(
-                "SELECT * FROM query_history WHERE id = ?;",
-                (entry_id,),
-            ).fetchone()
+            if user_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM query_history WHERE id = ? AND user_id = ?;",
+                    (entry_id, user_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM query_history WHERE id = ?;",
+                    (entry_id,),
+                ).fetchone()
         finally:
             conn.close()
 
@@ -269,16 +301,26 @@ class HistoryService:
             return None
         return self._row_to_detail(row)
 
-    def delete_entry(self, entry_id: int) -> bool:
+    def delete_entry(
+        self,
+        entry_id: int,
+        user_id: Optional[int] = None,
+    ) -> bool:
         """Delete a single history entry by ID; returns True if deleted."""
         with self._lock:
             conn = self._connect()
             try:
                 with conn:
-                    cursor = conn.execute(
-                        "DELETE FROM query_history WHERE id = ?;",
-                        (entry_id,),
-                    )
+                    if user_id is not None:
+                        cursor = conn.execute(
+                            "DELETE FROM query_history WHERE id = ? AND user_id = ?;",
+                            (entry_id, user_id),
+                        )
+                    else:
+                        cursor = conn.execute(
+                            "DELETE FROM query_history WHERE id = ?;",
+                            (entry_id,),
+                        )
                     return cursor.rowcount > 0
             finally:
                 conn.close()
@@ -287,6 +329,7 @@ class HistoryService:
     def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": row["id"],
+            "user_id": row["user_id"],
             "question": row["question"],
             "sql": row["sql"],
             "safe": bool(row["safe"]),

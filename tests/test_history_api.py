@@ -3,9 +3,11 @@ from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 import pytest
 
+from app.dependencies.auth import get_current_active_user
 from app.main import app
 from app.routers.history import get_history_service
 from app.routers.query import get_query_service
+from app.schemas.auth import UserResponse
 from app.services import query_service as query_service_module
 from app.services.history_service import HistoryService
 from app.services.query_service import QueryService
@@ -56,6 +58,15 @@ class _FakeDatabase:
 
 @pytest.fixture
 def client():
+    app.dependency_overrides[get_current_active_user] = lambda: UserResponse(
+        id=1,
+        email="analyst@example.com",
+        full_name="Test Analyst",
+        role="analyst",
+        is_active=True,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
     try:
         yield TestClient(app)
     finally:
@@ -163,6 +174,7 @@ def test_history_recording_failure_is_non_blocking(client, monkeypatch):
 def test_history_list_detail_delete_and_404(client, tmp_path):
     history_svc = HistoryService(db_path=tmp_path / "api_history.db")
     e1 = history_svc.record_entry(
+        user_id=1,
         question="Show 50% off books",
         sql="SELECT * FROM books WHERE discount = '50%'",
         safe=True,
@@ -171,6 +183,7 @@ def test_history_list_detail_delete_and_404(client, tmp_path):
         result={"columns": ["id"], "rows": [[1]], "row_count": 1, "truncated": False},
     )
     history_svc.record_entry(
+        user_id=1,
         question="Bad query",
         sql="SELECT * FROM missing",
         safe=True,
@@ -199,6 +212,7 @@ def test_history_list_detail_delete_and_404(client, tmp_path):
 def test_history_rerun_enforces_confirmation_for_high_risk_dml(client, monkeypatch, tmp_path):
     history_svc = HistoryService(db_path=tmp_path / "api_history.db")
     staged_entry = history_svc.record_entry(
+        user_id=1,
         question="Delete book 1",
         sql="DELETE FROM books WHERE id = 1",
         safe=True,
@@ -207,6 +221,7 @@ def test_history_rerun_enforces_confirmation_for_high_risk_dml(client, monkeypat
         risk_level="high",
     )
     select_entry = history_svc.record_entry(
+        user_id=1,
         question="List book IDs",
         sql="SELECT id FROM books",
         safe=True,

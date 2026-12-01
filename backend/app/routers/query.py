@@ -2,6 +2,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.dependencies.auth import get_current_active_user
+from app.schemas.auth import UserResponse
 from app.schemas.query import ConfirmQueryRequest, QueryRequest, QueryResponse
 from app.services.query_service import QueryService
 
@@ -24,10 +26,11 @@ def get_query_service() -> QueryService:
 @router.post("/", response_model=QueryResponse, response_model_exclude_none=True)
 def process_query(
     request: QueryRequest,
+    current_user: UserResponse = Depends(get_current_active_user),
     service: QueryService = Depends(get_query_service),
 ):
     try:
-        return service.process_question(request.question)
+        return service.process_question(request.question, user_id=current_user.id)
     except HTTPException:
         raise
     except Exception as e:
@@ -40,10 +43,16 @@ def process_query(
 @router.post("/confirm", response_model=QueryResponse, response_model_exclude_none=True)
 def confirm_query(
     request: ConfirmQueryRequest,
+    current_user: UserResponse = Depends(get_current_active_user),
     service: QueryService = Depends(get_query_service),
 ):
     try:
-        return service.confirm_query(request.confirmation_token)
+        return service.confirm_query(request.confirmation_token, user_id=current_user.id)
+    except LookupError as e:
+        raise HTTPException(
+            status_code=404,
+            detail=str(e),
+        )
     except HTTPException:
         raise
     except ValueError as e:
