@@ -1,10 +1,11 @@
 import json
 import os
-from typing import Any
+from typing import Any, Optional
 from groq import Groq
 
 DEFAULT_MAX_PREVIEW_ROWS = 20
 DEFAULT_MAX_CELL_CHARS = 200
+DEFAULT_MAX_CONTEXT_TURNS = 3
 
 
 def _truncate_cell(value: Any, max_chars: int) -> Any:
@@ -19,6 +20,25 @@ def _truncate_cell(value: Any, max_chars: int) -> Any:
     return text[:max_chars]
 
 
+def _strip_sql_fences(sql: Optional[str]) -> str:
+    """Validate non-empty SQL response and strip surrounding markdown code fences."""
+    if not sql or not sql.strip():
+        raise ValueError("LLM returned an empty SQL response")
+
+    cleaned_sql = sql.strip()
+    if cleaned_sql.startswith("```"):
+        lines = cleaned_sql.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned_sql = "\n".join(lines).strip()
+
+    if not cleaned_sql:
+        raise ValueError("LLM returned an empty SQL response")
+    return cleaned_sql
+
+
 class LLMService:
     def __init__(self):
         api_key = os.getenv("GROQ_API_KEY")
@@ -29,7 +49,25 @@ class LLMService:
             "GROQ_MODEL",
             "openai/gpt-oss-20b"
         )
-    def generate_sql(self, question: str, schema: dict) -> str:
+
+    def generate_sql(
+        self,
+        question: str,
+        schema: dict,
+        conversation_context: Optional[list[dict[str, str]]] = None,
+    ) -> str:
+        context_block = ""
+        recent_turns = (conversation_context or [])[-DEFAULT_MAX_CONTEXT_TURNS:]
+        if recent_turns:
+            lines = ["RECENT CONVERSATION CONTEXT (most recent last):"]
+            for idx, turn in enumerate(recent_turns, start=1):
+                turn_q = str(turn.get("question", "")).strip()[:300]
+                turn_sql = str(turn.get("sql", "")).strip()[:500]
+                lines.append(f"Turn {idx}:")
+                lines.append(f"- Question: {turn_q}")
+                lines.append(f"- SQL: {turn_sql}")
+            context_block = "\n" + "\n".join(lines) + "\n"
+
         prompt = f"""
 You are the SQL generation engine for Basewise.
 
@@ -38,7 +76,7 @@ into a valid PostgreSQL SQL query.
 
 DATABASE SCHEMA:
 {schema}
-
+{context_block}
 USER QUESTION:
 {question}
 
@@ -74,21 +112,57 @@ Return the SQL query now.
             temperature=0
         )
 
-        sql = response.choices[0].message.content
+        return _strip_sql_fences(response.choices[0].message.content)
 
-        if not sql:
-            raise ValueError("LLM returned an empty SQL response")
+    def fix_sql(
+        self,
+        question: str,
+        schema: Any,
+        failed_sql: str,
+        db_error: str,
+    ) -> str:
+        """Repair a failed PostgreSQL SQL query using schema metadata and the sanitized DB error."""
+        prompt = f"""
+You are the SQL self-correction engine for Basewise.
 
-        cleaned_sql = sql.strip()
-        if cleaned_sql.startswith("```"):
-            lines = cleaned_sql.splitlines()
-            if lines and lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            cleaned_sql = "\n".join(lines).strip()
+The previously generated PostgreSQL SQL query failed execution. Repair the SQL query so it answers the user's question accurately using ONLY tables and columns present in the provided schema.
 
-        return cleaned_sql
+DATABASE SCHEMA:
+{schema}
+
+USER QUESTION:
+{question}
+
+FAILED SQL:
+{failed_sql}
+
+DATABASE ERROR:
+{db_error}
+
+RULES:
+1. Use ONLY tables and columns present in the provided schema.
+2. Fix PostgreSQL syntax, column names, table names, joins, or type mismatches shown in the error.
+3. Generate only one PostgreSQL SQL statement (SELECT, INSERT, UPDATE, or DELETE).
+4. Never use DDL or privilege statements (DROP, ALTER, CREATE, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+5. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE statements.
+6. Return ONLY the repaired SQL query with no markdown code fences or explanations.
+"""
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You repair broken PostgreSQL SQL queries accurately using only the provided schema.",
+                },
+                {
+                    "role": "user",
+                    "content": prompt,
+                },
+            ],
+            temperature=0,
+        )
+
+        return _strip_sql_fences(response.choices[0].message.content)
 
     def generate_answer(
         self,

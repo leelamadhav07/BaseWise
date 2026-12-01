@@ -290,3 +290,67 @@ def test_execution_error_records_error_status(client, monkeypatch, tmp_path):
     listed = client.get("/history/?status=error").json()
     assert listed["total"] == 1
     assert listed["items"][0]["status"] == "error"
+
+
+def test_history_export_csv_formula_escaping_json_and_isolation(client, tmp_path):
+    history_svc = HistoryService(db_path=tmp_path / "export_history.db")
+    entry = history_svc.record_entry(
+        user_id=1,
+        question="Export risky formulas",
+        sql="SELECT formula, note FROM sheet",
+        safe=True,
+        status="executed",
+        row_count=2,
+        result={
+            "columns": ["formula", "+header"],
+            "rows": [
+                ["=SUM(A1:A2)", "+1+1"],
+                ["-cmd|'/C calc'!A0", "@SUM(1,2)"],
+            ],
+            "row_count": 2,
+            "truncated": False,
+        },
+    )
+    empty_entry = history_svc.record_entry(
+        user_id=1,
+        question="Blocked query",
+        sql="DROP TABLE books",
+        safe=False,
+        status="blocked",
+    )
+    other_user_entry = history_svc.record_entry(
+        user_id=999,
+        question="Other user query",
+        sql="SELECT 1",
+        safe=True,
+        status="executed",
+        row_count=1,
+        result={"columns": ["c"], "rows": [[1]], "row_count": 1, "truncated": False},
+    )
+    app.dependency_overrides[get_history_service] = lambda: history_svc
+
+    csv_resp = client.get(f"/history/{entry['id']}/export", params={"format": "csv"})
+    assert csv_resp.status_code == 200
+    assert f'filename="basewise_query_{entry["id"]}.csv"' in csv_resp.headers["content-disposition"]
+    assert "text/csv" in csv_resp.headers["content-type"]
+    csv_text = csv_resp.text
+    assert "'=SUM(A1:A2)" in csv_text
+    assert "'+1+1" in csv_text
+    assert "'-cmd" in csv_text
+    assert "'@SUM(1,2)" in csv_text
+    assert "'+header" in csv_text
+
+    json_resp = client.get(f"/history/{entry['id']}/export", params={"format": "json"})
+    assert json_resp.status_code == 200
+    assert f'filename="basewise_query_{entry["id"]}.json"' in json_resp.headers["content-disposition"]
+    exported = json_resp.json()
+    assert exported["question"] == "Export risky formulas"
+    assert exported["sql"] == "SELECT formula, note FROM sheet"
+    assert exported["columns"] == ["formula", "+header"]
+    assert exported["row_count"] == 2
+    assert "exported_at" in exported
+
+    # Empty result -> 400; another user's entry or missing ID -> 404
+    assert client.get(f"/history/{empty_entry['id']}/export").status_code == 400
+    assert client.get(f"/history/{other_user_entry['id']}/export").status_code == 404
+    assert client.get("/history/88888/export").status_code == 404

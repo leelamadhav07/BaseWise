@@ -9,6 +9,7 @@ from app.schemas.database import (
 
 from app.dependencies.database import connect_user_database
 from app.core.config import settings
+from app.services.schema_service import SchemaService
 
 
 router = APIRouter(
@@ -35,6 +36,7 @@ def connect_database(
             raise ValueError("No database URL provided and default DATABASE_URL is not set.")
 
         connect_user_database(db_url)
+        SchemaService.invalidate_cache()
 
         return DatabaseConnectionResponse(
             success=True,

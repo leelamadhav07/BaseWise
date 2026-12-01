@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class QueryRequest(BaseModel):
     question: str
+    use_context: bool = True
 
 
 class ConfirmQueryRequest(BaseModel):
@@ -33,5 +34,6 @@ class QueryResponse(BaseModel):
     requires_confirmation: bool = False
     confirmation_token: Optional[str] = None
     estimated_rows_affected: Optional[int] = None
+    retries_used: int = 0
 
     model_config = ConfigDict(populate_by_name=True)

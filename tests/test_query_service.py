@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.services import query_service as query_service_module
+from app.services.history_service import HistoryService
 from app.services.query_service import QueryService
 from app.services.schema_service import SchemaService
 from app.services.sql_execution_service import SQLExecutionError
@@ -40,6 +41,7 @@ def test_process_question_safe_non_empty_calls_generate_answer(monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        max_sql_retries=0,
     )
 
     response = service.process_question("List book titles")
@@ -79,6 +81,7 @@ def test_process_question_zero_rows_skips_llm_generate_answer(monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        max_sql_retries=0,
     )
 
     response = service.process_question("Any books with id -1?")
@@ -99,6 +102,7 @@ def test_process_question_unsafe_sql_short_circuits_execution(monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        max_sql_retries=0,
     )
 
     response = service.process_question("Delete all books")
@@ -123,6 +127,7 @@ def test_process_question_execution_error_returns_safe_true_with_none_result(mon
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        max_sql_retries=0,
     )
 
     response = service.process_question("Show missing table")
@@ -154,6 +159,7 @@ def test_process_question_generate_answer_failure_falls_back_gracefully(monkeypa
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        max_sql_retries=0,
     )
 
     response = service.process_question("List book IDs")
@@ -184,6 +190,7 @@ def test_process_question_low_risk_insert_auto_executes(monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        max_sql_retries=0,
     )
     response = service.process_question("Add Solaris to books")
 
@@ -221,6 +228,7 @@ def test_process_question_low_risk_insert_exceeding_max_auto_rows_requires_confi
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        max_sql_retries=0,
     )
     response = service.process_question("Bulk add 75 books")
 
@@ -271,6 +279,7 @@ def test_process_question_high_risk_dml_runs_dry_run_then_confirms(monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        max_sql_retries=0,
     )
     staged = service.process_question("Delete book 5")
 
@@ -362,6 +371,194 @@ def test_mutation_zero_rows_affected_returns_deterministic_answer(monkeypatch):
     response = service.process_question("Copy missing book")
     mock_llm.generate_answer.assert_not_called()
     assert "No rows were affected" in response["answer"]
+
+
+def test_self_correction_succeeds_and_sanitizes_db_error(monkeypatch):
+    fake_db, _ = _patch_dependencies(monkeypatch)
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "SELECT wrong_col FROM books"
+    mock_llm.fix_sql.return_value = "SELECT title FROM books"
+    mock_llm.generate_answer.return_value = "Found 1 book."
+
+    good_result = {
+        "columns": ["title"],
+        "rows": [["Dune"]],
+        "row_count": 1,
+        "truncated": False,
+        "execution_time_ms": 2.0,
+    }
+    mock_exec = MagicMock()
+    mock_exec.execute.side_effect = [
+        SQLExecutionError(
+            'column "wrong_col" does not exist on postgresql://user:secretpass@host:6543/postgres'
+        ),
+        good_result,
+    ]
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        max_sql_retries=2,
+    )
+    response = service.process_question("List book titles")
+
+    assert response["safe"] is True
+    assert response["sql"] == "SELECT title FROM books"
+    assert response["retries_used"] == 1
+    assert response["result"] == good_result
+    assert response["answer"] == "Found 1 book."
+
+    fix_kwargs = mock_llm.fix_sql.call_args.kwargs
+    assert "secretpass" not in fix_kwargs["db_error"]
+    assert "[REDACTED_DB_URL]" in fix_kwargs["db_error"]
+
+
+def test_self_correction_stops_after_max_retries(monkeypatch):
+    _patch_dependencies(monkeypatch)
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "SELECT bad1 FROM books"
+    mock_llm.fix_sql.side_effect = ["SELECT bad2 FROM books", "SELECT bad3 FROM books"]
+
+    mock_exec = MagicMock()
+    mock_exec.execute.side_effect = SQLExecutionError("column does not exist")
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        max_sql_retries=2,
+    )
+    response = service.process_question("List books")
+
+    assert response["safe"] is True
+    assert response["result"] is None
+    assert response["retries_used"] == 2
+    assert mock_exec.execute.call_count == 3
+    assert mock_llm.fix_sql.call_count == 2
+
+
+def test_self_correction_blocks_unsafe_and_gates_high_risk_repaired_sql(monkeypatch):
+    fake_db, _ = _patch_dependencies(monkeypatch)
+
+    # Case 1: Repaired SQL is unsafe DDL -> blocked and NEVER executed
+    mock_llm_unsafe = MagicMock()
+    mock_llm_unsafe.generate_sql.return_value = "SELECT bad_col FROM books"
+    mock_llm_unsafe.fix_sql.return_value = "DROP TABLE books;"
+    mock_exec_unsafe = MagicMock()
+    mock_exec_unsafe.execute.side_effect = SQLExecutionError("column bad_col does not exist")
+
+    svc_unsafe = QueryService(
+        llm_service=mock_llm_unsafe,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec_unsafe,
+        max_sql_retries=2,
+    )
+    blocked_resp = svc_unsafe.process_question("Show books")
+    assert blocked_resp["safe"] is False
+    assert blocked_resp["risk_score"] == 100
+    assert blocked_resp["retries_used"] == 1
+    assert blocked_resp["result"] is None
+    assert mock_exec_unsafe.execute.call_count == 1
+
+    # Case 2: Repaired SQL is high-risk DELETE -> dry-run + requires_confirmation=True
+    mock_llm_dml = MagicMock()
+    mock_llm_dml.generate_sql.return_value = "SELECT bad_col FROM books"
+    mock_llm_dml.fix_sql.return_value = "DELETE FROM books WHERE id = 1"
+    mock_exec_dml = MagicMock()
+    mock_exec_dml.execute.side_effect = [
+        SQLExecutionError("column bad_col does not exist"),
+        {
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "truncated": False,
+            "execution_time_ms": 1.0,
+            "rows_affected": 1,
+            "committed": False,
+            "limit_exceeded": False,
+        },
+    ]
+
+    svc_dml = QueryService(
+        llm_service=mock_llm_dml,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec_dml,
+        max_sql_retries=2,
+    )
+    gated_resp = svc_dml.process_question("Remove book 1")
+    assert gated_resp["safe"] is True
+    assert gated_resp["requires_confirmation"] is True
+    assert gated_resp["confirmation_token"]
+    assert gated_resp["retries_used"] == 1
+    assert gated_resp["result"] is None
+    mock_exec_dml.execute.assert_any_call(
+        fake_db,
+        "DELETE FROM books WHERE id = 1",
+        is_mutation=True,
+        dry_run=True,
+    )
+
+
+def test_multi_turn_context_is_strictly_user_scoped(monkeypatch, tmp_path):
+    _patch_dependencies(monkeypatch)
+    history_svc = HistoryService(db_path=tmp_path / "context_history.db")
+    history_svc.record_entry(
+        user_id=101,
+        question="Show orders",
+        sql="SELECT * FROM orders",
+        safe=True,
+        status="executed",
+    )
+    history_svc.record_entry(
+        user_id=101,
+        question="Broken query",
+        sql="SELECT broken",
+        safe=True,
+        status="error",
+    )
+    history_svc.record_entry(
+        user_id=202,
+        question="Show users",
+        sql="SELECT * FROM users",
+        safe=True,
+        status="executed",
+    )
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "SELECT * FROM orders WHERE status = 'pending'"
+    mock_llm.generate_answer.return_value = "Done."
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": ["id"],
+        "rows": [[1]],
+        "row_count": 1,
+        "truncated": False,
+        "execution_time_ms": 1.0,
+    }
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        history_service=history_svc,
+    )
+
+    # User 101 receives only User 101's successful context (never error entries or User 202)
+    service.process_question("Filter those by pending status", user_id=101, use_context=True)
+    ctx_101 = mock_llm.generate_sql.call_args.kwargs["conversation_context"]
+    assert ctx_101 == [{"question": "Show orders", "sql": "SELECT * FROM orders"}]
+
+    # use_context=False skips conversation_context
+    mock_llm.generate_sql.reset_mock()
+    service.process_question("List all books", user_id=101, use_context=False)
+    assert "conversation_context" not in mock_llm.generate_sql.call_args.kwargs
+
+    # User 202 never sees User 101's queries
+    mock_llm.generate_sql.reset_mock()
+    service.process_question("Filter those", user_id=202, use_context=True)
+    ctx_202 = mock_llm.generate_sql.call_args.kwargs["conversation_context"]
+    assert ctx_202 == [{"question": "Show users", "sql": "SELECT * FROM users"}]
 
 
 class _FakeSchemaCursor:

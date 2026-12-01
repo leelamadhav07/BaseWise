@@ -1,6 +1,6 @@
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.dependencies.auth import get_current_active_user
 from app.routers.query import get_query_service
@@ -52,6 +52,33 @@ def get_history_entry(
             detail=f"History entry {entry_id} not found.",
         )
     return entry
+
+
+@router.get("/{entry_id}/export")
+def export_history_entry(
+    entry_id: int,
+    format: Literal["csv", "json"] = "csv",
+    current_user: UserResponse = Depends(get_current_active_user),
+    history_service: HistoryService = Depends(get_history_service),
+):
+    try:
+        content, media_type, filename = history_service.export_entry_data(
+            entry_id=entry_id,
+            export_format=format,
+            user_id=current_user.id,
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
 
 
 @router.delete("/{entry_id}")

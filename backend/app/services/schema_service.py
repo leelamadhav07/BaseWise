@@ -3,11 +3,48 @@
 # The purpose of this milestone is:
 # Basewise should automatically discover what's inside the connected database.
 
-class SchemaService:
-    """Handles database schema introspection."""
+import copy
+import os
+import threading
+import time
+from typing import Any, Optional
 
-    def __init__(self, database):
+
+DEFAULT_SCHEMA_CACHE_TTL_SECONDS = 300
+
+_schema_cache_lock = threading.Lock()
+_schema_cache: dict[tuple[Any, ...], tuple[float, dict]] = {}
+
+
+class SchemaService:
+    """Handles database schema introspection with thread-safe TTL caching."""
+
+    def __init__(self, database, cache_ttl_seconds: Optional[int] = None):
         self.database = database
+        env_ttl = os.getenv("SCHEMA_CACHE_TTL_SECONDS")
+        if cache_ttl_seconds is not None:
+            self.cache_ttl_seconds = max(0, int(cache_ttl_seconds))
+        elif env_ttl is not None and env_ttl.strip():
+            self.cache_ttl_seconds = max(0, int(env_ttl))
+        else:
+            self.cache_ttl_seconds = DEFAULT_SCHEMA_CACHE_TTL_SECONDS
+
+    def _cache_key(self) -> tuple[Any, ...]:
+        conn = getattr(self.database, "connection", None)
+        db_url = getattr(self.database, "database_url", None)
+        return (id(self.database), id(conn), db_url)
+
+    @classmethod
+    def invalidate_cache(cls, database: Any = None) -> None:
+        """Clear cached schemas globally or for a specific database wrapper."""
+        with _schema_cache_lock:
+            if database is None:
+                _schema_cache.clear()
+                return
+            target_id = id(database)
+            stale_keys = [key for key in _schema_cache if key[0] == target_id]
+            for key in stale_keys:
+                _schema_cache.pop(key, None)
 
     def _fetch_all(self, query: str, params: tuple | None = None) -> list:
         """Execute a read-only introspection query and cleanly end the transaction."""
@@ -43,7 +80,7 @@ class SchemaService:
         rows = self._fetch_all(query, (schema_name,))
 
         return [row[0] for row in rows]
-    
+
     def get_columns(self):
         """Return columns and data types for all public tables."""
 
@@ -73,6 +110,7 @@ class SchemaService:
             })
 
         return schema
+
     def get_relationships(self):
         """Return primary key and foreign key relationships."""
 
@@ -108,8 +146,18 @@ class SchemaService:
 
         return relationships
 
-    def get_schema(self):
-        """Return the complete database schema."""
+    def get_schema(self, force_refresh: bool = False):
+        """Return the complete database schema, using the TTL cache when valid."""
+        key = self._cache_key()
+        if not force_refresh and self.cache_ttl_seconds > 0:
+            now = time.monotonic()
+            with _schema_cache_lock:
+                cached = _schema_cache.get(key)
+                if cached is not None:
+                    cached_at, cached_schema = cached
+                    if (now - cached_at) < self.cache_ttl_seconds:
+                        return copy.deepcopy(cached_schema)
+                    _schema_cache.pop(key, None)
 
         tables = self.get_tables()
         columns = self.get_columns()
@@ -136,5 +184,9 @@ class SchemaService:
                     "references_table": relationship["references_table"],
                     "references_column": relationship["references_column"]
                 })
+
+        if self.cache_ttl_seconds > 0:
+            with _schema_cache_lock:
+                _schema_cache[self._cache_key()] = (time.monotonic(), copy.deepcopy(schema))
 
         return schema

@@ -19,3 +19,13 @@ def get_schema(
     database = get_database()
     schema_service = SchemaService(database)
     return schema_service.get_schema()
+
+
+@router.post("/refresh")
+def refresh_schema(
+    _current_user: UserResponse = Depends(get_current_active_user),
+):
+    database = get_database()
+    SchemaService.invalidate_cache(database)
+    schema_service = SchemaService(database)
+    return schema_service.get_schema(force_refresh=True)

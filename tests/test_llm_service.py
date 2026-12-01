@@ -163,3 +163,49 @@ def test_generate_answer_includes_rows_affected_for_mutations(monkeypatch):
     preview_payload = json.loads(preview_json_str)
     assert preview_payload["rows_affected"] == 2
     assert "inserted, updated, or deleted" in user_prompt
+
+
+def test_generate_sql_includes_only_last_three_context_turns(monkeypatch):
+    service, mock_client, _ = _create_service_with_mock_groq(
+        monkeypatch, "SELECT * FROM orders WHERE status = 'pending';"
+    )
+    context = [
+        {"question": "Turn 1 old", "sql": "SELECT 1"},
+        {"question": "Turn 2", "sql": "SELECT 2"},
+        {"question": "Turn 3", "sql": "SELECT * FROM orders"},
+        {"question": "Turn 4", "sql": "SELECT id FROM orders"},
+    ]
+
+    sql = service.generate_sql(
+        question="Filter those by pending status",
+        schema={"tables": {"orders": {"columns": []}}},
+        conversation_context=context,
+    )
+
+    assert sql == "SELECT * FROM orders WHERE status = 'pending';"
+    user_prompt = mock_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+    assert "Turn 1 old" not in user_prompt
+    assert "Turn 2" in user_prompt
+    assert "Turn 4" in user_prompt
+    assert "Filter those by pending status" in user_prompt
+
+
+def test_fix_sql_strips_fences_and_raises_on_empty(monkeypatch):
+    service, mock_client, _ = _create_service_with_mock_groq(
+        monkeypatch, "```sql\nSELECT full_name FROM customers;\n```"
+    )
+    repaired = service.fix_sql(
+        question="Show customer names",
+        schema={"tables": {"customers": {"columns": [{"name": "full_name"}]}}},
+        failed_sql="SELECT name FROM customers;",
+        db_error='column "name" does not exist',
+    )
+
+    assert repaired == "SELECT full_name FROM customers;"
+    user_prompt = mock_client.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+    assert "SELECT name FROM customers;" in user_prompt
+    assert 'column "name" does not exist' in user_prompt
+
+    empty_service, _, _ = _create_service_with_mock_groq(monkeypatch, "   ")
+    with pytest.raises(ValueError, match="empty SQL response"):
+        empty_service.fix_sql("q", {}, "SELECT 1", "err")

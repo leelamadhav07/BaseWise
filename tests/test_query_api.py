@@ -381,3 +381,45 @@ def test_post_query_confirm_invalid_token_returns_400(client, monkeypatch):
     resp = client.post("/query/confirm", json={"confirmation_token": "bogus-token"})
     assert resp.status_code == 400
     assert "Invalid" in resp.json()["detail"]
+
+
+def test_post_query_self_correction_reports_retries_used(client, monkeypatch):
+    cursor = _FakeCursor(description=[("title",)], rows=[("Dune",)], rowcount=1)
+    fake_db = _FakeDatabase(_FakeConnection(cursor))
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {"tables": {"books": {"columns": []}}}
+
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema_service)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "SELECT bad_col FROM books"
+    mock_llm.fix_sql.return_value = "SELECT title FROM books"
+    mock_llm.generate_answer.return_value = "Found Dune."
+
+    mock_exec = MagicMock()
+    mock_exec.execute.side_effect = [
+        SQLExecutionError('column "bad_col" does not exist'),
+        {
+            "columns": ["title"],
+            "rows": [["Dune"]],
+            "row_count": 1,
+            "truncated": False,
+            "execution_time_ms": 2.2,
+        },
+    ]
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        max_sql_retries=2,
+    )
+    app.dependency_overrides[get_query_service] = lambda: service
+
+    resp = client.post("/query/", json={"question": "Show book titles", "use_context": False})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["retries_used"] == 1
+    assert body["sql"] == "SELECT title FROM books"
+    assert body["result"]["rows"] == [["Dune"]]

@@ -1,10 +1,12 @@
+import csv
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from app.services.llm_service import (
     DEFAULT_MAX_CELL_CHARS,
@@ -21,6 +23,15 @@ DEFAULT_HISTORY_DB_PATH = (
 def _escape_like(value: str) -> str:
     """Escape SQL LIKE wildcards so user search terms match literally."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def sanitize_csv_cell(value: Any) -> Any:
+    """Neutralize CSV formula injection for string cells starting with =, +, -, or @."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+        return f"'{value}"
+    return value
 
 
 def _build_capped_preview_json(result: Optional[dict[str, Any]]) -> Optional[str]:
@@ -92,6 +103,7 @@ class HistoryService:
                             row_count INTEGER,
                             rows_affected INTEGER,
                             execution_time_ms REAL,
+                            retries_used INTEGER NOT NULL DEFAULT 0,
                             answer TEXT,
                             message TEXT,
                             result_preview_json TEXT,
@@ -105,6 +117,10 @@ class HistoryService:
                     }
                     if "user_id" not in existing_columns:
                         conn.execute("ALTER TABLE query_history ADD COLUMN user_id INTEGER;")
+                    if "retries_used" not in existing_columns:
+                        conn.execute(
+                            "ALTER TABLE query_history ADD COLUMN retries_used INTEGER NOT NULL DEFAULT 0;"
+                        )
                     conn.execute(
                         """
                         CREATE INDEX IF NOT EXISTS idx_query_history_created_at
@@ -139,6 +155,7 @@ class HistoryService:
         row_count: Optional[int] = None,
         rows_affected: Optional[int] = None,
         execution_time_ms: Optional[float] = None,
+        retries_used: int = 0,
         answer: Optional[str] = None,
         message: Optional[str] = None,
         result: Optional[dict[str, Any]] = None,
@@ -164,11 +181,12 @@ class HistoryService:
                             row_count,
                             rows_affected,
                             execution_time_ms,
+                            retries_used,
                             answer,
                             message,
                             result_preview_json,
                             created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         (
                             user_id,
@@ -181,6 +199,7 @@ class HistoryService:
                             row_count,
                             rows_affected,
                             execution_time_ms,
+                            int(retries_used),
                             answer,
                             message,
                             preview_json,
@@ -253,6 +272,7 @@ class HistoryService:
                     row_count,
                     rows_affected,
                     execution_time_ms,
+                    retries_used,
                     answer,
                     message,
                     created_at
@@ -325,6 +345,81 @@ class HistoryService:
             finally:
                 conn.close()
 
+    def list_recent_successful_context(
+        self,
+        user_id: int,
+        limit: int = 3,
+    ) -> list[dict[str, str]]:
+        """Return up to the last `limit` successful (question, sql) turns for a user."""
+        clamped_limit = max(1, min(int(limit), 3))
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT question, sql
+                FROM query_history
+                WHERE user_id = ?
+                  AND safe = 1
+                  AND status IN ('executed', 'confirmed')
+                  AND sql IS NOT NULL
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?;
+                """,
+                (user_id, clamped_limit),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        return [
+            {"question": row["question"], "sql": row["sql"]}
+            for row in reversed(rows)
+        ]
+
+    def export_entry_data(
+        self,
+        entry_id: int,
+        export_format: Literal["csv", "json"] = "csv",
+        user_id: Optional[int] = None,
+    ) -> tuple[str, str, str]:
+        """Serialize a user-owned history entry's saved preview to safe CSV or JSON."""
+        entry = self.get_entry(entry_id, user_id=user_id)
+        if entry is None:
+            raise LookupError(f"History entry {entry_id} not found.")
+
+        preview = entry.get("result_preview")
+        if not preview or not preview.get("rows"):
+            raise ValueError("History entry has no saved result rows to export.")
+
+        columns = list(preview.get("columns", []))
+        rows = list(preview.get("rows", []))
+
+        if export_format == "csv":
+            buffer = io.StringIO(newline="")
+            writer = csv.writer(buffer)
+            if columns:
+                writer.writerow([sanitize_csv_cell(col) for col in columns])
+            for row in rows:
+                writer.writerow([sanitize_csv_cell(cell) for cell in row])
+            return (
+                buffer.getvalue(),
+                "text/csv; charset=utf-8",
+                f"basewise_query_{entry_id}.csv",
+            )
+
+        payload = {
+            "question": entry["question"],
+            "sql": entry["sql"],
+            "columns": columns,
+            "rows": rows,
+            "row_count": preview.get("row_count", len(rows)),
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+        }
+        return (
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            "application/json",
+            f"basewise_query_{entry_id}.json",
+        )
+
     @staticmethod
     def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -339,6 +434,7 @@ class HistoryService:
             "row_count": row["row_count"],
             "rows_affected": row["rows_affected"],
             "execution_time_ms": row["execution_time_ms"],
+            "retries_used": row["retries_used"] if "retries_used" in row.keys() else 0,
             "answer": row["answer"],
             "message": row["message"],
             "created_at": row["created_at"],

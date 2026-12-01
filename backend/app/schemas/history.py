@@ -14,6 +14,7 @@ class HistoryEntrySummary(BaseModel):
     row_count: Optional[int] = None
     rows_affected: Optional[int] = None
     execution_time_ms: Optional[float] = None
+    retries_used: int = 0
     answer: Optional[str] = None
     message: Optional[str] = None
     created_at: str

@@ -30,7 +30,11 @@ def process_query(
     service: QueryService = Depends(get_query_service),
 ):
     try:
-        return service.process_question(request.question, user_id=current_user.id)
+        return service.process_question(
+            request.question,
+            user_id=current_user.id,
+            use_context=request.use_context,
+        )
     except HTTPException:
         raise
     except Exception as e:
