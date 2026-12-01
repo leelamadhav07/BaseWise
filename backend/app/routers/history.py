@@ -1,0 +1,81 @@
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.routers.query import get_query_service
+from app.schemas.history import HistoryEntryDetail, HistoryListResponse
+from app.schemas.query import QueryResponse
+from app.services.history_service import HistoryService
+from app.services.query_service import QueryService, get_default_history_service
+
+
+router = APIRouter(
+    prefix="/history",
+    tags=["History"],
+)
+
+
+def get_history_service() -> HistoryService:
+    return get_default_history_service()
+
+
+@router.get("/", response_model=HistoryListResponse)
+def list_history(
+    limit: int = 20,
+    offset: int = 0,
+    search: Optional[str] = None,
+    status: Optional[str] = None,
+    history_service: HistoryService = Depends(get_history_service),
+):
+    return history_service.list_entries(
+        limit=limit,
+        offset=offset,
+        search=search,
+        status=status,
+    )
+
+
+@router.get("/{entry_id}", response_model=HistoryEntryDetail)
+def get_history_entry(
+    entry_id: int,
+    history_service: HistoryService = Depends(get_history_service),
+):
+    entry = history_service.get_entry(entry_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"History entry {entry_id} not found.",
+        )
+    return entry
+
+
+@router.delete("/{entry_id}")
+def delete_history_entry(
+    entry_id: int,
+    history_service: HistoryService = Depends(get_history_service),
+):
+    deleted = history_service.delete_entry(entry_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=404,
+            detail=f"History entry {entry_id} not found.",
+        )
+    return {"deleted": True, "id": entry_id}
+
+
+@router.post("/{entry_id}/rerun", response_model=QueryResponse, response_model_exclude_none=True)
+def rerun_history_entry(
+    entry_id: int,
+    service: QueryService = Depends(get_query_service),
+):
+    try:
+        return service.rerun_history_entry(entry_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to rerun history entry: {str(e)}",
+        )

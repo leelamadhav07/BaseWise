@@ -1,0 +1,309 @@
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+import threading
+from typing import Any, Optional, Union
+
+from app.services.llm_service import (
+    DEFAULT_MAX_CELL_CHARS,
+    DEFAULT_MAX_PREVIEW_ROWS,
+    _truncate_cell,
+)
+
+
+DEFAULT_HISTORY_DB_PATH = (
+    Path(__file__).resolve().parents[2] / "data" / "basewise_history.db"
+)
+
+
+def _escape_like(value: str) -> str:
+    """Escape SQL LIKE wildcards so user search terms match literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _build_capped_preview_json(result: Optional[dict[str, Any]]) -> Optional[str]:
+    """Serialize a bounded preview (<= 20 rows, <= 200 chars/cell) for SQLite storage."""
+    if not result:
+        return None
+
+    columns = list(result.get("columns", []))
+    raw_rows = list(result.get("rows", []))
+    row_count = result.get("row_count", len(raw_rows))
+    truncated = bool(result.get("truncated", False)) or len(raw_rows) > DEFAULT_MAX_PREVIEW_ROWS
+
+    capped_rows = [
+        [_truncate_cell(cell, DEFAULT_MAX_CELL_CHARS) for cell in row]
+        for row in raw_rows[:DEFAULT_MAX_PREVIEW_ROWS]
+    ]
+    preview: dict[str, Any] = {
+        "columns": columns,
+        "rows": capped_rows,
+        "row_count": row_count,
+        "truncated": truncated,
+    }
+    if result.get("rows_affected") is not None:
+        preview["rows_affected"] = result.get("rows_affected")
+    if result.get("execution_time_ms") is not None:
+        preview["execution_time_ms"] = result.get("execution_time_ms")
+
+    return json.dumps(preview, ensure_ascii=False, default=str)
+
+
+class HistoryService:
+    """Thread-safe SQLite repository for persisted Basewise query history."""
+
+    def __init__(self, db_path: Optional[Union[str, Path]] = None):
+        env_path = os.getenv("HISTORY_DB_PATH")
+        resolved = db_path if db_path is not None else (env_path or DEFAULT_HISTORY_DB_PATH)
+        self.db_path = Path(resolved)
+        self._lock = threading.Lock()
+        self._ensure_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=5.0,
+            check_same_thread=False,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        return conn
+
+    def _ensure_schema(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS query_history (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            question TEXT NOT NULL,
+                            sql TEXT,
+                            safe INTEGER NOT NULL,
+                            status TEXT NOT NULL,
+                            risk_score INTEGER,
+                            risk_level TEXT,
+                            row_count INTEGER,
+                            rows_affected INTEGER,
+                            execution_time_ms REAL,
+                            answer TEXT,
+                            message TEXT,
+                            result_preview_json TEXT,
+                            created_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_query_history_created_at
+                        ON query_history (created_at DESC, id DESC);
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_query_history_status
+                        ON query_history (status);
+                        """
+                    )
+            finally:
+                conn.close()
+
+    def record_entry(
+        self,
+        *,
+        question: str,
+        sql: Optional[str],
+        safe: bool,
+        status: str,
+        risk_score: Optional[int] = None,
+        risk_level: Optional[str] = None,
+        row_count: Optional[int] = None,
+        rows_affected: Optional[int] = None,
+        execution_time_ms: Optional[float] = None,
+        answer: Optional[str] = None,
+        message: Optional[str] = None,
+        result: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Persist a query outcome entry safely using parameterized SQL."""
+        created_at = datetime.now(timezone.utc).isoformat()
+        preview_json = _build_capped_preview_json(result)
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO query_history (
+                            question,
+                            sql,
+                            safe,
+                            status,
+                            risk_score,
+                            risk_level,
+                            row_count,
+                            rows_affected,
+                            execution_time_ms,
+                            answer,
+                            message,
+                            result_preview_json,
+                            created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            question,
+                            sql,
+                            1 if safe else 0,
+                            status,
+                            risk_score,
+                            risk_level,
+                            row_count,
+                            rows_affected,
+                            execution_time_ms,
+                            answer,
+                            message,
+                            preview_json,
+                            created_at,
+                        ),
+                    )
+                    entry_id = int(cursor.lastrowid)
+                row = conn.execute(
+                    "SELECT * FROM query_history WHERE id = ?;",
+                    (entry_id,),
+                ).fetchone()
+            finally:
+                conn.close()
+
+        return self._row_to_detail(row)
+
+    def list_entries(
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        search: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Return paginated query history summaries matching optional filters."""
+        clamped_limit = max(1, min(int(limit), 100))
+        clamped_offset = max(0, int(offset))
+
+        where_clauses: list[str] = []
+        params: list[Any] = []
+
+        if status is not None and status.strip():
+            where_clauses.append("status = ?")
+            params.append(status.strip())
+
+        if search is not None and search.strip():
+            escaped = _escape_like(search.strip())
+            pattern = f"%{escaped}%"
+            where_clauses.append(
+                "(question LIKE ? ESCAPE '\\' OR COALESCE(sql, '') LIKE ? ESCAPE '\\' "
+                "OR COALESCE(answer, '') LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern, pattern])
+
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+        conn = self._connect()
+        try:
+            total_row = conn.execute(
+                f"SELECT COUNT(*) AS total FROM query_history {where_sql};",
+                params,
+            ).fetchone()
+            total = int(total_row["total"]) if total_row is not None else 0
+
+            rows = conn.execute(
+                f"""
+                SELECT
+                    id,
+                    question,
+                    sql,
+                    safe,
+                    status,
+                    risk_score,
+                    risk_level,
+                    row_count,
+                    rows_affected,
+                    execution_time_ms,
+                    answer,
+                    message,
+                    created_at
+                FROM query_history
+                {where_sql}
+                ORDER BY created_at DESC, id DESC
+                LIMIT ? OFFSET ?;
+                """,
+                [*params, clamped_limit, clamped_offset],
+            ).fetchall()
+        finally:
+            conn.close()
+
+        items = [self._row_to_summary(row) for row in rows]
+        has_more = (clamped_offset + len(items)) < total
+        return {
+            "items": items,
+            "total": total,
+            "limit": clamped_limit,
+            "offset": clamped_offset,
+            "has_more": has_more,
+        }
+
+    def get_entry(self, entry_id: int) -> Optional[dict[str, Any]]:
+        """Fetch a single history entry with its parsed result preview."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM query_history WHERE id = ?;",
+                (entry_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+
+        if row is None:
+            return None
+        return self._row_to_detail(row)
+
+    def delete_entry(self, entry_id: int) -> bool:
+        """Delete a single history entry by ID; returns True if deleted."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    cursor = conn.execute(
+                        "DELETE FROM query_history WHERE id = ?;",
+                        (entry_id,),
+                    )
+                    return cursor.rowcount > 0
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "question": row["question"],
+            "sql": row["sql"],
+            "safe": bool(row["safe"]),
+            "status": row["status"],
+            "risk_score": row["risk_score"],
+            "risk_level": row["risk_level"],
+            "row_count": row["row_count"],
+            "rows_affected": row["rows_affected"],
+            "execution_time_ms": row["execution_time_ms"],
+            "answer": row["answer"],
+            "message": row["message"],
+            "created_at": row["created_at"],
+        }
+
+    @classmethod
+    def _row_to_detail(cls, row: sqlite3.Row) -> dict[str, Any]:
+        detail = cls._row_to_summary(row)
+        raw_preview = row["result_preview_json"]
+        detail["result_preview"] = json.loads(raw_preview) if raw_preview else None
+        return detail

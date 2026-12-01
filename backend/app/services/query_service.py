@@ -1,10 +1,13 @@
 import logging
+import os
+from pathlib import Path
 import secrets
 import threading
 import time
 from typing import Any, Optional
 
 from app.dependencies.database import get_database
+from app.services.history_service import DEFAULT_HISTORY_DB_PATH, HistoryService
 from app.services.schema_service import SchemaService
 from app.services.llm_service import DEFAULT_MAX_PREVIEW_ROWS, LLMService
 from app.services.sql_safety_service import SQLSafetyService
@@ -18,6 +21,21 @@ DEFAULT_MAX_AUTO_ROWS = 50
 DEFAULT_CONFIRMATION_TTL_SECONDS = 300
 DML_OPERATIONS = {"INSERT", "UPDATE", "DELETE"}
 
+_default_history_lock = threading.Lock()
+_default_history_service: Optional[HistoryService] = None
+_default_history_path: Optional[Path] = None
+
+
+def get_default_history_service() -> HistoryService:
+    """Return a shared HistoryService instance scoped to the active HISTORY_DB_PATH."""
+    global _default_history_service, _default_history_path
+    target_path = Path(os.getenv("HISTORY_DB_PATH") or DEFAULT_HISTORY_DB_PATH)
+    with _default_history_lock:
+        if _default_history_service is None or _default_history_path != target_path:
+            _default_history_service = HistoryService(db_path=target_path)
+            _default_history_path = target_path
+        return _default_history_service
+
 
 class QueryService:
     def __init__(
@@ -25,6 +43,7 @@ class QueryService:
         llm_service: Optional[LLMService] = None,
         sql_safety_service: Optional[SQLSafetyService] = None,
         sql_execution_service: Optional[SQLExecutionService] = None,
+        history_service: Optional[HistoryService] = None,
         auto_execute_max_risk: int = DEFAULT_AUTO_EXECUTE_MAX_RISK,
         max_auto_rows: int = DEFAULT_MAX_AUTO_ROWS,
         confirmation_ttl_seconds: int = DEFAULT_CONFIRMATION_TTL_SECONDS,
@@ -32,6 +51,9 @@ class QueryService:
         self.llm_service = llm_service or LLMService()
         self.sql_safety_service = sql_safety_service or SQLSafetyService()
         self.sql_execution_service = sql_execution_service or SQLExecutionService()
+        self.history_service = (
+            history_service if history_service is not None else get_default_history_service()
+        )
         self.auto_execute_max_risk = auto_execute_max_risk
         self.max_auto_rows = max_auto_rows
         self.confirmation_ttl_seconds = confirmation_ttl_seconds
@@ -51,13 +73,15 @@ class QueryService:
         assessment = self._assess_sql(sql)
         if not assessment["safe"]:
             # Query rejected by security validation layer: DO NOT execute against database
-            return self._build_response(
+            response = self._build_response(
                 question=question,
                 sql=sql,
                 safe=False,
                 message=assessment["message"],
                 assessment=assessment,
             )
+            self._record_history_safe(response, status="blocked")
+            return response
 
         operation = assessment["operation"]
         is_mutation = operation in DML_OPERATIONS
@@ -73,13 +97,15 @@ class QueryService:
                     dry_run=True,
                 )
             except SQLExecutionError as e:
-                return self._build_response(
+                response = self._build_response(
                     question=question,
                     sql=sql,
                     safe=True,
                     message=str(e),
                     assessment=assessment,
                 )
+                self._record_history_safe(response, status="error")
+                return response
 
             estimated_rows = int(dry_result.get("rows_affected") or 0)
             token = self._store_confirmation(
@@ -93,7 +119,7 @@ class QueryService:
                 f"(risk level: {assessment['risk_level']}, score: {risk_score}). "
                 f"Dry-run estimated {estimated_rows} row(s) affected."
             )
-            return self._build_response(
+            response = self._build_response(
                 question=question,
                 sql=sql,
                 safe=True,
@@ -103,6 +129,8 @@ class QueryService:
                 confirmation_token=token,
                 estimated_rows_affected=estimated_rows,
             )
+            self._record_history_safe(response, status="confirmation_required")
+            return response
 
         # Low-risk query (<= auto_execute_max_risk): execute directly (with blast-radius cap for DML)
         try:
@@ -116,13 +144,15 @@ class QueryService:
             else:
                 result = self.sql_execution_service.execute(database, sql)
         except SQLExecutionError as e:
-            return self._build_response(
+            response = self._build_response(
                 question=question,
                 sql=sql,
                 safe=True,
                 message=str(e),
                 assessment=assessment,
             )
+            self._record_history_safe(response, status="error")
+            return response
 
         if result.get("limit_exceeded"):
             estimated_rows = int(result.get("rows_affected") or 0)
@@ -136,7 +166,7 @@ class QueryService:
                 f"Confirmation required: {operation} would affect {estimated_rows} row(s), "
                 f"exceeding the auto-execute limit of {self.max_auto_rows}."
             )
-            return self._build_response(
+            response = self._build_response(
                 question=question,
                 sql=sql,
                 safe=True,
@@ -146,10 +176,12 @@ class QueryService:
                 confirmation_token=token,
                 estimated_rows_affected=estimated_rows,
             )
+            self._record_history_safe(response, status="confirmation_required")
+            return response
 
         clean_result = self._strip_internal_execution_keys(result)
         answer = self._build_answer(question, sql, operation, clean_result)
-        return self._build_response(
+        response = self._build_response(
             question=question,
             sql=sql,
             safe=True,
@@ -158,6 +190,8 @@ class QueryService:
             result=clean_result,
             answer=answer,
         )
+        self._record_history_safe(response, status="executed")
+        return response
 
     def confirm_query(self, confirmation_token: str) -> dict:
         """Execute a previously staged query using its single-use, non-expired token."""
@@ -192,7 +226,7 @@ class QueryService:
             else:
                 result = self.sql_execution_service.execute(database, sql)
         except SQLExecutionError as e:
-            return self._build_response(
+            response = self._build_response(
                 question=question,
                 sql=sql,
                 safe=True,
@@ -200,10 +234,12 @@ class QueryService:
                 assessment=assessment,
                 estimated_rows_affected=entry["estimated_rows_affected"],
             )
+            self._record_history_safe(response, status="error")
+            return response
 
         clean_result = self._strip_internal_execution_keys(result)
         answer = self._build_answer(question, sql, operation, clean_result)
-        return self._build_response(
+        response = self._build_response(
             question=question,
             sql=sql,
             safe=True,
@@ -213,6 +249,36 @@ class QueryService:
             answer=answer,
             estimated_rows_affected=entry["estimated_rows_affected"],
         )
+        self._record_history_safe(response, status="confirmed")
+        return response
+
+    def rerun_history_entry(self, entry_id: int) -> dict:
+        """Re-run a historical query entry through the full guardrailed pipeline."""
+        entry = self.history_service.get_entry(entry_id)
+        if entry is None:
+            raise LookupError(f"History entry {entry_id} not found.")
+        return self.process_question(entry["question"])
+
+    def _record_history_safe(self, response: dict[str, Any], status: str) -> None:
+        """Persist a query outcome without blocking or failing the active response."""
+        try:
+            result = response.get("result")
+            self.history_service.record_entry(
+                question=response["question"],
+                sql=response.get("sql"),
+                safe=bool(response.get("safe", False)),
+                status=status,
+                risk_score=response.get("risk_score"),
+                risk_level=response.get("risk_level"),
+                row_count=result.get("row_count") if isinstance(result, dict) else None,
+                rows_affected=result.get("rows_affected") if isinstance(result, dict) else None,
+                execution_time_ms=result.get("execution_time_ms") if isinstance(result, dict) else None,
+                answer=response.get("answer"),
+                message=response.get("message"),
+                result=result if isinstance(result, dict) else None,
+            )
+        except Exception as exc:
+            logger.warning("Failed to persist query history entry: %s", exc)
 
     def _assess_sql(self, sql: str) -> dict[str, Any]:
         if hasattr(self.sql_safety_service, "assess_risk"):
