@@ -35,5 +35,7 @@ class QueryResponse(BaseModel):
     confirmation_token: Optional[str] = None
     estimated_rows_affected: Optional[int] = None
     retries_used: int = 0
+    llm_provider: Optional[str] = None
+    llm_model: Optional[str] = None
 
     model_config = ConfigDict(populate_by_name=True)

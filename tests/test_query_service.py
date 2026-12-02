@@ -1,9 +1,12 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from app.services import llm_service as llm_module
 from app.services import query_service as query_service_module
 from app.services.history_service import HistoryService
+from app.services.llm_service import LLMService
 from app.services.query_service import QueryService
 from app.services.schema_service import SchemaService
 from app.services.sql_execution_service import SQLExecutionError
@@ -559,6 +562,63 @@ def test_multi_turn_context_is_strictly_user_scoped(monkeypatch, tmp_path):
     service.process_question("Filter those", user_id=202, use_context=True)
     ctx_202 = mock_llm.generate_sql.call_args.kwargs["conversation_context"]
     assert ctx_202 == [{"question": "Show users", "sql": "SELECT * FROM users"}]
+
+
+def test_query_service_exposes_gemini_failover_provider_and_graceful_answer_fallback(monkeypatch):
+    _patch_dependencies(monkeypatch)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_dummy")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini_dummy")
+
+    class _RateLimit429(Exception):
+        status_code = 429
+
+    mock_groq = MagicMock()
+    mock_groq.chat.completions.create.side_effect = _RateLimit429("429 token limit exceeded")
+    monkeypatch.setattr(llm_module, "Groq", MagicMock(return_value=mock_groq))
+
+    mock_gemini = MagicMock()
+    mock_gemini.models.generate_content.side_effect = [
+        SimpleNamespace(text="SELECT id FROM books"),
+        SimpleNamespace(text="Found 1 book via Gemini."),
+    ]
+    monkeypatch.setattr(llm_module.genai, "Client", MagicMock(return_value=mock_gemini))
+
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": ["id"],
+        "rows": [[1]],
+        "row_count": 1,
+        "truncated": False,
+        "execution_time_ms": 1.5,
+    }
+
+    service = QueryService(
+        llm_service=LLMService(),
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    resp = service.process_question("List book IDs")
+
+    assert resp["safe"] is True
+    assert resp["llm_provider"] == "gemini"
+    assert resp["llm_model"] == "gemini-2.5-flash"
+    assert resp["answer"] == "Found 1 book via Gemini."
+
+    # If both Groq and Gemini fail during generate_answer, query still returns result with answer=None
+    mock_gemini.models.generate_content.side_effect = [
+        SimpleNamespace(text="SELECT id FROM books"),
+        RuntimeError("Gemini summarization failed"),
+    ]
+    service2 = QueryService(
+        llm_service=LLMService(),
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    resp2 = service2.process_question("List book IDs")
+    assert resp2["safe"] is True
+    assert resp2["llm_provider"] == "gemini"
+    assert resp2["result"]["rows"] == [[1]]
+    assert resp2["answer"] is None
 
 
 class _FakeSchemaCursor:

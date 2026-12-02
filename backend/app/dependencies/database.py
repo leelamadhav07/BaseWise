@@ -31,3 +31,17 @@ def connect_user_database(database_url: Optional[str] = None):
     database.connect()
 
     return database
+
+
+def disconnect_user_database() -> None:
+    """Close the active database connection and invalidate cached schema metadata."""
+    if database.is_connected():
+        database.close()
+    SchemaService.invalidate_cache()
+
+
+def get_database_status() -> dict[str, bool]:
+    """Return non-sensitive connection status for the active database."""
+    return {
+        "connected": bool(database.is_connected()),
+    }

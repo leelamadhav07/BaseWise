@@ -2,6 +2,7 @@ fastapi
 uvicorn
 python-dotenv
 groq
+google-genai>=1.0.0
 sqlglot>=25.0.0
 psycopg2-binary>=2.9.12
 pyjwt>=2.9.0

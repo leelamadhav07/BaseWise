@@ -1,11 +1,32 @@
 import json
+import logging
 import os
+import re
+import threading
+import time
 from typing import Any, Optional
+
+from google import genai
+from google.genai import types as genai_types
 from groq import Groq
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_PREVIEW_ROWS = 20
 DEFAULT_MAX_CELL_CHARS = 200
 DEFAULT_MAX_CONTEXT_TURNS = 3
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_COOLDOWN_SECONDS = 60
+
+_SECRET_REDACTION_RE = re.compile(
+    r"(gsk_[A-Za-z0-9_\-]+|AIza[A-Za-z0-9_\-]+|Bearer\s+[A-Za-z0-9._\-]+|postgres(?:ql)?://[^\s\"']+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_secrets(text: str) -> str:
+    return _SECRET_REDACTION_RE.sub("[REDACTED]", text)
 
 
 def _truncate_cell(value: Any, max_chars: int) -> Any:
@@ -39,16 +60,165 @@ def _strip_sql_fences(sql: Optional[str]) -> str:
     return cleaned_sql
 
 
-class LLMService:
-    def __init__(self):
-        api_key = os.getenv("GROQ_API_KEY")
-        if not api_key:
-            raise ValueError("GROQ_API_KEY is not configured")
-        self.client = Groq(api_key=api_key)
-        self.model = os.getenv(
-            "GROQ_MODEL",
-            "openai/gpt-oss-20b"
+def _classify_failover_error(exc: Exception) -> tuple[bool, bool]:
+    """
+    Determine whether an exception warrants fallback and whether it triggers cooldown.
+    Returns `(should_failover, trigger_cooldown)`.
+    """
+    status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    cls_name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+
+    is_rate_limit = (
+        status_code == 429
+        or "ratelimit" in cls_name
+        or "429" in msg
+        or "rate limit" in msg
+        or "rate_limit" in msg
+        or "resource_exhausted" in msg
+        or "too many requests" in msg
+        or "quota" in msg
+        or ("token" in msg and ("exhaust" in msg or "limit" in msg or "exceeded" in msg))
+    )
+    if is_rate_limit:
+        return True, True
+
+    is_transient = (
+        status_code in {500, 502, 503, 504}
+        or any(tok in cls_name for tok in ("connection", "timeout", "internalserver", "unavailable"))
+        or any(
+            tok in msg
+            for tok in (
+                "500",
+                "502",
+                "503",
+                "504",
+                "timeout",
+                "timed out",
+                "connection",
+                "service unavailable",
+                "bad gateway",
+                "temporarily unavailable",
+            )
         )
+    )
+    if is_transient:
+        return True, False
+
+    return False, False
+
+
+class LLMService:
+    def __init__(
+        self,
+        groq_api_key: Optional[str] = None,
+        groq_model: Optional[str] = None,
+        gemini_api_key: Optional[str] = None,
+        gemini_model: Optional[str] = None,
+        cooldown_seconds: int = DEFAULT_COOLDOWN_SECONDS,
+    ):
+        resolved_groq_key = groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY")
+        resolved_gemini_key = (
+            gemini_api_key if gemini_api_key is not None else os.getenv("GEMINI_API_KEY")
+        )
+
+        self.groq_model = groq_model or os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL
+        self.model = self.groq_model
+        self.gemini_model = gemini_model or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+        self.cooldown_seconds = max(0, int(cooldown_seconds))
+
+        self.client = Groq(api_key=resolved_groq_key) if resolved_groq_key else None
+        self.groq_client = self.client
+        self.gemini_client = genai.Client(api_key=resolved_gemini_key) if resolved_gemini_key else None
+
+        self._lock = threading.Lock()
+        self._cooldown_until: dict[str, float] = {}
+        self.last_provider: Optional[str] = None
+        self.last_model: Optional[str] = None
+
+    def _is_in_cooldown_locked(self, provider: str, now: float) -> bool:
+        until = self._cooldown_until.get(provider)
+        if until is None:
+            return False
+        if now < until:
+            return True
+        self._cooldown_until.pop(provider, None)
+        return False
+
+    def _invoke_groq(self, system_prompt: str, user_prompt: str) -> str:
+        if self.groq_client is None:
+            raise ValueError("GROQ_API_KEY is not configured")
+        response = self.groq_client.chat.completions.create(
+            model=self.groq_model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0,
+        )
+        return response.choices[0].message.content
+
+    def _invoke_gemini(self, system_prompt: str, user_prompt: str) -> str:
+        if self.gemini_client is None:
+            raise ValueError("GEMINI_API_KEY is not configured")
+        response = self.gemini_client.models.generate_content(
+            model=self.gemini_model,
+            contents=user_prompt,
+            config=genai_types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0,
+            ),
+        )
+        return getattr(response, "text", None)
+
+    def _call_with_fallback(self, system_prompt: str, user_prompt: str) -> tuple[str, str, str]:
+        """
+        Invoke primary Groq provider and automatically fail over to Google Gemini on
+        rate-limit, transient server, or connection/timeout errors, or during cooldown.
+        Returns `(response_text, provider_name, model_name)`.
+        """
+        if self.groq_client is None and self.gemini_client is None:
+            raise ValueError("Neither GROQ_API_KEY nor GEMINI_API_KEY is configured.")
+
+        if self.groq_client is not None:
+            with self._lock:
+                groq_in_cooldown = self._is_in_cooldown_locked("groq", time.monotonic())
+
+            if not groq_in_cooldown:
+                try:
+                    content = self._invoke_groq(system_prompt, user_prompt)
+                    with self._lock:
+                        self.last_provider = "groq"
+                        self.last_model = self.groq_model
+                    return content, "groq", self.groq_model
+                except Exception as exc:
+                    should_failover, trigger_cooldown = _classify_failover_error(exc)
+                    if trigger_cooldown and self.cooldown_seconds > 0:
+                        with self._lock:
+                            self._cooldown_until["groq"] = time.monotonic() + self.cooldown_seconds
+                    if self.gemini_client is None or not should_failover:
+                        raise
+                    logger.warning(
+                        "Groq request failed (%s: %s); failing over to Gemini (%s).",
+                        type(exc).__name__,
+                        _redact_secrets(str(exc)),
+                        self.gemini_model,
+                    )
+            else:
+                if self.gemini_client is None:
+                    raise RuntimeError(
+                        "Groq provider is in cooldown and GEMINI_API_KEY is not configured."
+                    )
+                logger.info(
+                    "Groq provider is in cooldown; routing request directly to Gemini (%s).",
+                    self.gemini_model,
+                )
+
+        content = self._invoke_gemini(system_prompt, user_prompt)
+        with self._lock:
+            self.last_provider = "gemini"
+            self.last_model = self.gemini_model
+        return content, "gemini", self.gemini_model
 
     def generate_sql(
         self,
@@ -97,22 +267,11 @@ RULES:
 
 Return the SQL query now.
 """
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You generate safe, valid PostgreSQL SQL queries for read and controlled data-modification requests."
-                },
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            temperature=0
+        content, _, _ = self._call_with_fallback(
+            system_prompt="You generate safe, valid PostgreSQL SQL queries for read and controlled data-modification requests.",
+            user_prompt=prompt,
         )
-
-        return _strip_sql_fences(response.choices[0].message.content)
+        return _strip_sql_fences(content)
 
     def fix_sql(
         self,
@@ -147,22 +306,11 @@ RULES:
 5. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE statements.
 6. Return ONLY the repaired SQL query with no markdown code fences or explanations.
 """
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You repair broken PostgreSQL SQL queries accurately using only the provided schema.",
-                },
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
-            temperature=0,
+        content, _, _ = self._call_with_fallback(
+            system_prompt="You repair broken PostgreSQL SQL queries accurately using only the provided schema.",
+            user_prompt=prompt,
         )
-
-        return _strip_sql_fences(response.choices[0].message.content)
+        return _strip_sql_fences(content)
 
     def generate_answer(
         self,
@@ -217,22 +365,10 @@ RULES:
 5. Keep the answer concise, direct, and easy for a non-technical user to read.
 6. Do not include markdown code fences.
 """
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You summarize SQL query results accurately and concisely in plain English.",
-                },
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
-            temperature=0,
+        answer, _, _ = self._call_with_fallback(
+            system_prompt="You summarize SQL query results accurately and concisely in plain English.",
+            user_prompt=prompt,
         )
-
-        answer = response.choices[0].message.content
         if not answer or not answer.strip():
             raise ValueError("LLM returned an empty answer response")
 

@@ -97,6 +97,7 @@ class QueryService:
                 schema=schema,
             )
 
+        llm_provider, llm_model = self._get_llm_metadata()
         retries_used = 0
 
         while True:
@@ -110,6 +111,8 @@ class QueryService:
                     message=assessment["message"],
                     assessment=assessment,
                     retries_used=retries_used,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
                 )
                 self._record_history_safe(response, status="blocked", user_id=user_id)
                 return response
@@ -137,6 +140,7 @@ class QueryService:
                     )
                     if repaired is not None:
                         current_sql = repaired
+                        llm_provider, llm_model = self._get_llm_metadata()
                         retries_used += 1
                         continue
                     response = self._build_response(
@@ -146,6 +150,8 @@ class QueryService:
                         message=str(e),
                         assessment=assessment,
                         retries_used=retries_used,
+                        llm_provider=llm_provider,
+                        llm_model=llm_model,
                     )
                     self._record_history_safe(response, status="error", user_id=user_id)
                     return response
@@ -158,6 +164,8 @@ class QueryService:
                     estimated_rows_affected=estimated_rows,
                     user_id=user_id,
                     retries_used=retries_used,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
                 )
                 prompt_msg = (
                     f"Confirmation required before executing {operation} "
@@ -174,6 +182,8 @@ class QueryService:
                     confirmation_token=token,
                     estimated_rows_affected=estimated_rows,
                     retries_used=retries_used,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
                 )
                 self._record_history_safe(response, status="confirmation_required", user_id=user_id)
                 return response
@@ -199,6 +209,7 @@ class QueryService:
                 )
                 if repaired is not None:
                     current_sql = repaired
+                    llm_provider, llm_model = self._get_llm_metadata()
                     retries_used += 1
                     continue
                 response = self._build_response(
@@ -208,6 +219,8 @@ class QueryService:
                     message=str(e),
                     assessment=assessment,
                     retries_used=retries_used,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
                 )
                 self._record_history_safe(response, status="error", user_id=user_id)
                 return response
@@ -221,6 +234,8 @@ class QueryService:
                     estimated_rows_affected=estimated_rows,
                     user_id=user_id,
                     retries_used=retries_used,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
                 )
                 prompt_msg = (
                     f"Confirmation required: {operation} would affect {estimated_rows} row(s), "
@@ -236,6 +251,8 @@ class QueryService:
                     confirmation_token=token,
                     estimated_rows_affected=estimated_rows,
                     retries_used=retries_used,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
                 )
                 self._record_history_safe(response, status="confirmation_required", user_id=user_id)
                 return response
@@ -251,6 +268,8 @@ class QueryService:
                 result=clean_result,
                 answer=answer,
                 retries_used=retries_used,
+                llm_provider=llm_provider,
+                llm_model=llm_model,
             )
             self._record_history_safe(response, status="executed", user_id=user_id)
             return response
@@ -328,6 +347,8 @@ class QueryService:
         operation = assessment["operation"]
         is_mutation = operation in DML_OPERATIONS
         retries_used = int(entry.get("retries_used", 0))
+        llm_provider = entry.get("llm_provider")
+        llm_model = entry.get("llm_model")
 
         database = get_database()
         try:
@@ -348,6 +369,8 @@ class QueryService:
                 assessment=assessment,
                 estimated_rows_affected=entry["estimated_rows_affected"],
                 retries_used=retries_used,
+                llm_provider=llm_provider,
+                llm_model=llm_model,
             )
             self._record_history_safe(response, status="error", user_id=user_id)
             return response
@@ -364,6 +387,8 @@ class QueryService:
             answer=answer,
             estimated_rows_affected=entry["estimated_rows_affected"],
             retries_used=retries_used,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
         )
         self._record_history_safe(response, status="confirmed", user_id=user_id)
         return response
@@ -416,6 +441,14 @@ class QueryService:
             "risk_reasons": [message],
         }
 
+    def _get_llm_metadata(self) -> tuple[Optional[str], Optional[str]]:
+        provider = getattr(self.llm_service, "last_provider", None)
+        model = getattr(self.llm_service, "last_model", None)
+        return (
+            provider if isinstance(provider, str) else None,
+            model if isinstance(model, str) else None,
+        )
+
     def _store_confirmation(
         self,
         question: str,
@@ -424,6 +457,8 @@ class QueryService:
         estimated_rows_affected: int,
         user_id: Optional[int] = None,
         retries_used: int = 0,
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
     ) -> str:
         token = secrets.token_urlsafe(24)
         now = time.monotonic()
@@ -436,6 +471,8 @@ class QueryService:
                 "assessment": assessment,
                 "estimated_rows_affected": estimated_rows_affected,
                 "retries_used": retries_used,
+                "llm_provider": llm_provider,
+                "llm_model": llm_model,
                 "expires_at": now + self.confirmation_ttl_seconds,
             }
         return token
@@ -499,6 +536,8 @@ class QueryService:
         confirmation_token: Optional[str] = None,
         estimated_rows_affected: Optional[int] = None,
         retries_used: int = 0,
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
     ) -> dict[str, Any]:
         return {
             "question": question,
@@ -514,4 +553,6 @@ class QueryService:
             "confirmation_token": confirmation_token,
             "estimated_rows_affected": estimated_rows_affected,
             "retries_used": retries_used,
+            "llm_provider": llm_provider,
+            "llm_model": llm_model,
         }
