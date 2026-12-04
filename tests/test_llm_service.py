@@ -366,3 +366,21 @@ def test_both_providers_failing_raises(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Gemini backend outage"):
         service.generate_sql("Show books", {"tables": {}})
+
+
+@pytest.mark.parametrize("greeting", ["hi", "hai", "Hello!", "  thanks  ", "   "])
+def test_generate_sql_rejects_greetings_without_calling_llm(monkeypatch, greeting):
+    service, mock_groq, mock_gemini = _create_dual_provider_service(monkeypatch)
+
+    with pytest.raises(ValueError, match="doesn't appear to be a database query"):
+        service.generate_sql(greeting, {"tables": {"books": {}}})
+
+    mock_groq.chat.completions.create.assert_not_called()
+    mock_gemini.models.generate_content.assert_not_called()
+
+
+def test_generate_sql_rejects_llm_off_topic_sentinel(monkeypatch):
+    service, _, _ = _create_service_with_mock_groq(monkeypatch, "OFF_TOPIC")
+
+    with pytest.raises(ValueError, match="doesn't appear to be a database query"):
+        service.generate_sql("Write a poem about clouds", {"tables": {"books": {}}})

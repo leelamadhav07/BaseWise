@@ -6,6 +6,7 @@ from app.dependencies.auth import (
     get_current_active_user,
     rate_limit_auth,
 )
+from app.dependencies.database import disconnect_user_database
 from app.schemas.auth import (
     ChangePasswordRequest,
     LoginRequest,
@@ -128,10 +129,22 @@ def refresh(
 
 @router.post("/logout")
 def logout(
+    http_request: Request,
     request: LogoutRequest,
     auth_service: AuthService = Depends(get_auth_service),
 ):
-    auth_service.revoke_refresh_token(request.refresh_token)
+    user_id = auth_service.revoke_refresh_token(request.refresh_token)
+    if user_id is None:
+        auth_header = http_request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            bearer = auth_header[7:].strip()
+            try:
+                payload = auth_service.decode_access_token(bearer)
+                user_id = payload.get("user_id")
+            except InvalidTokenError:
+                pass
+    if user_id is not None:
+        disconnect_user_database(user_id=user_id)
     return {"message": "Logged out successfully."}
 
 

@@ -19,8 +19,14 @@ _schema_cache: dict[tuple[Any, ...], tuple[float, dict]] = {}
 class SchemaService:
     """Handles database schema introspection with thread-safe TTL caching."""
 
-    def __init__(self, database, cache_ttl_seconds: Optional[int] = None):
+    def __init__(
+        self,
+        database,
+        cache_ttl_seconds: Optional[int] = None,
+        user_id: Optional[int] = None,
+    ):
         self.database = database
+        self.user_id = user_id
         env_ttl = os.getenv("SCHEMA_CACHE_TTL_SECONDS")
         if cache_ttl_seconds is not None:
             self.cache_ttl_seconds = max(0, int(cache_ttl_seconds))
@@ -32,17 +38,22 @@ class SchemaService:
     def _cache_key(self) -> tuple[Any, ...]:
         conn = getattr(self.database, "connection", None)
         db_url = getattr(self.database, "database_url", None)
-        return (id(self.database), id(conn), db_url)
+        return (self.user_id, id(self.database), id(conn), db_url)
 
     @classmethod
-    def invalidate_cache(cls, database: Any = None) -> None:
-        """Clear cached schemas globally or for a specific database wrapper."""
+    def invalidate_cache(cls, database: Any = None, user_id: Optional[int] = None) -> None:
+        """Clear cached schemas globally, by user_id, or for a specific database wrapper."""
         with _schema_cache_lock:
-            if database is None:
+            if database is None and user_id is None:
                 _schema_cache.clear()
                 return
-            target_id = id(database)
-            stale_keys = [key for key in _schema_cache if key[0] == target_id]
+            target_db_id = id(database) if database is not None else None
+            stale_keys = [
+                key
+                for key in _schema_cache
+                if (user_id is not None and key[0] == user_id)
+                or (target_db_id is not None and key[1] == target_db_id)
+            ]
             for key in stale_keys:
                 _schema_cache.pop(key, None)
 

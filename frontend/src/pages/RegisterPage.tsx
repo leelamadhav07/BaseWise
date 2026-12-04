@@ -1,25 +1,34 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { AlertCircle, Check, Loader2, UserPlus } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  Eye,
+  EyeOff,
+  Loader2,
+  UserPlus,
+} from "lucide-react";
 import { ApiError } from "../api/client";
-import { BrandMark } from "../components/BrandMark";
+import { AuthShowcasePanel } from "../components/AuthShowcasePanel";
 import { useAuth } from "../context/AuthContext";
 
 export function RegisterPage() {
-  const { register, login } = useAuth();
+  const { register } = useAuth();
   const navigate = useNavigate();
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const policyChecks = [
-    { label: "At least 8 characters", ok: password.length >= 8 },
-    { label: "One uppercase letter", ok: /[A-Z]/.test(password) },
-    { label: "One lowercase letter", ok: /[a-z]/.test(password) },
-    { label: "One numeric digit", ok: /\d/.test(password) },
+    { label: "8+ chars", ok: password.length >= 8 },
+    { label: "Uppercase", ok: /[A-Z]/.test(password) },
+    { label: "Lowercase", ok: /[a-z]/.test(password) },
+    { label: "Number", ok: /\d/.test(password) },
   ];
   const policyValid = policyChecks.every((c) => c.ok);
 
@@ -39,8 +48,13 @@ export function RegisterPage() {
         full_name: fullName.trim(),
         password,
       });
-      await login({ email: cleanEmail, password });
-      navigate("/", { replace: true });
+      navigate("/login", {
+        replace: true,
+        state: {
+          registeredEmail: cleanEmail,
+          registeredMessage: "Account created. Sign in to launch your workbench.",
+        },
+      });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 429 && err.retryAfter) {
@@ -57,121 +71,159 @@ export function RegisterPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col justify-center bg-[#F8FAFC] px-4 py-12">
-      <div className="mx-auto w-full max-w-md overflow-hidden rounded-lg border border-[#E2E8F0] bg-white shadow-sm">
-        <div className="border-b border-[#1E293B] bg-[#0F172A] px-6 py-5 text-white">
-          <div className="flex items-center gap-3">
-            <BrandMark className="h-8 w-8" />
+    <div className="grid min-h-screen lg:grid-cols-12">
+      <AuthShowcasePanel />
+
+      <main className="flex flex-col justify-center bg-[#F6F7F9] px-4 py-10 sm:px-8 lg:col-span-7 lg:px-14">
+        <div className="mx-auto w-full max-w-[460px]">
+          <Link
+            to="/"
+            className="mb-6 inline-flex items-center gap-1.5 rounded-md text-[14px] font-medium text-slate-600 hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+          >
+            <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
+            <span>Back to BaseWise</span>
+          </Link>
+
+          <div className="surface-elevated rounded-2xl p-8 sm:p-10">
             <div>
-              <h1 className="text-base font-semibold tracking-tight">Create BaseWise Account</h1>
-              <p className="text-xs text-slate-400">
-                Isolated query history and schema workspace access
+              <h1 className="type-workbench-title text-[#0F172A]">Create your BaseWise account</h1>
+              <p className="mt-1.5 text-[15px] leading-[1.6] text-slate-600">
+                Provision an isolated SQL workspace and per-user query history log.
               </p>
             </div>
+
+            <form onSubmit={handleSubmit} className="mt-7 space-y-5">
+              <div>
+                <label
+                  htmlFor="reg-name"
+                  className="block text-[15px] font-medium text-[#0F172A]"
+                >
+                  Full name
+                </label>
+                <input
+                  id="reg-name"
+                  type="text"
+                  required
+                  autoComplete="name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Leela Madhav"
+                  className="mt-2 h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-[15px] text-[#0F172A] placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reg-email"
+                  className="block text-[15px] font-medium text-[#0F172A]"
+                >
+                  Email address
+                </label>
+                <input
+                  id="reg-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="analyst@company.com"
+                  className="mt-2 h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-[15px] text-[#0F172A] placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reg-password"
+                  className="block text-[15px] font-medium text-[#0F172A]"
+                >
+                  Password
+                </label>
+                <div className="relative mt-2">
+                  <input
+                    id="reg-password"
+                    type={showPassword ? "text" : "password"}
+                    required
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="h-12 w-full rounded-xl border border-slate-200 bg-white pr-11 pl-4 text-[15px] text-[#0F172A] placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute inset-y-0 right-3 flex items-center rounded-md px-1 text-slate-400 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" strokeWidth={1.75} />
+                    ) : (
+                      <Eye className="h-4 w-4" strokeWidth={1.75} />
+                    )}
+                  </button>
+                </div>
+
+                {/* Live Interactive Password Rule Pills */}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {policyChecks.map((rule) => (
+                    <span
+                      key={rule.label}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                        rule.ok
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                          : "border-slate-200 bg-slate-50 text-slate-500"
+                      }`}
+                    >
+                      <Check
+                        className={`h-3 w-3 shrink-0 ${
+                          rule.ok ? "text-emerald-600" : "text-slate-300"
+                        }`}
+                        strokeWidth={2.25}
+                      />
+                      <span>{rule.label}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {error && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-[14px] text-rose-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="btn-obsidian btn-shimmer inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-[15px] font-semibold"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+                    <span>Creating account...</span>
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="h-4 w-4" strokeWidth={1.75} />
+                    <span>Create Account</span>
+                  </>
+                )}
+              </button>
+
+              <p className="pt-1 text-center text-[14px] text-slate-600">
+                Already registered?{" "}
+                <Link
+                  to="/login"
+                  className="font-semibold text-indigo-600 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+                >
+                  Sign in
+                </Link>
+              </p>
+            </form>
           </div>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4 p-6">
-          <div>
-            <label htmlFor="reg-name" className="block text-xs font-semibold text-slate-700">
-              Full name
-            </label>
-            <input
-              id="reg-name"
-              type="text"
-              required
-              autoComplete="name"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Leela Madhav"
-              className="mt-1.5 w-full rounded-md border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0EA5E9] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="reg-email" className="block text-xs font-semibold text-slate-700">
-              Email address
-            </label>
-            <input
-              id="reg-email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="analyst@company.com"
-              className="mt-1.5 w-full rounded-md border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0EA5E9] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="reg-password" className="block text-xs font-semibold text-slate-700">
-              Password
-            </label>
-            <input
-              id="reg-password"
-              type="password"
-              required
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="mt-1.5 w-full rounded-md border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0EA5E9] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30"
-            />
-
-            <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-md border border-[#E2E8F0] bg-slate-50 p-2.5">
-              {policyChecks.map((rule) => (
-                <div
-                  key={rule.label}
-                  className={`flex items-center gap-1.5 text-[11px] ${
-                    rule.ok ? "font-medium text-emerald-700" : "text-slate-500"
-                  }`}
-                >
-                  <Check
-                    className={`h-3 w-3 shrink-0 ${
-                      rule.ok ? "text-emerald-600" : "text-slate-300"
-                    }`}
-                    strokeWidth={2}
-                  />
-                  <span>{rule.label}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {error && (
-            <div className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#0284C7] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#0369A1] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9] disabled:opacity-50"
-          >
-            {isSubmitting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
-                <span>Creating account...</span>
-              </>
-            ) : (
-              <>
-                <UserPlus className="h-4 w-4" strokeWidth={1.75} />
-                <span>Create Account</span>
-              </>
-            )}
-          </button>
-
-          <p className="pt-1 text-center text-xs text-slate-500">
-            Already registered?{" "}
-            <Link to="/login" className="font-semibold text-[#0284C7] hover:text-[#0369A1]">
-              Sign in
-            </Link>
-          </p>
-        </form>
-      </div>
+      </main>
     </div>
   );
 }

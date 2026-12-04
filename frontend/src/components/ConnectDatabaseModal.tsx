@@ -35,10 +35,15 @@ export function ConnectDatabaseModal({
   const handleConnect = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
+    const trimmed = databaseUrl.trim();
+    if (!trimmed) {
+      setError("Enter a PostgreSQL connection URI.");
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      const trimmed = databaseUrl.trim();
-      await connectDatabase(trimmed ? { database_url: trimmed } : {});
+      await connectDatabase({ database_url: trimmed });
       setDatabaseUrl("");
       setShowUri(false);
       await onConnected();
@@ -68,52 +73,53 @@ export function ConnectDatabaseModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="connect-db-title"
     >
-      <div className="w-full max-w-lg rounded-lg border border-[#E2E8F0] bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <Database className="h-4 w-4 text-[#0284C7]" strokeWidth={1.75} />
-            <h2 id="connect-db-title" className="text-sm font-semibold text-slate-900">
+      <div className="surface-elevated w-full max-w-lg overflow-hidden rounded-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <Database className="h-4 w-4 text-indigo-600" strokeWidth={1.75} />
+            <h2 id="connect-db-title" className="text-[15px] font-semibold text-[#0F172A]">
               PostgreSQL / Supabase Connection
             </h2>
           </div>
           <button
             type="button"
             onClick={resetAndClose}
-            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]"
+            className="btn-tactile rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             aria-label="Close modal"
           >
             <X className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
 
-        <form onSubmit={handleConnect} className="space-y-4 p-5">
+        <form onSubmit={handleConnect} className="space-y-4 p-6">
           <div>
             <label
               htmlFor="database-url-input"
-              className="block text-xs font-semibold text-slate-700"
+              className="block text-[14px] font-medium text-[#0F172A]"
             >
-              Connection URI (leave blank to use server default)
+              PostgreSQL Connection URI
             </label>
-            <div className="relative mt-1.5">
+            <div className="relative mt-2">
               <input
                 id="database-url-input"
                 type={showUri ? "text" : "password"}
+                required
                 value={databaseUrl}
                 onChange={(e) => setDatabaseUrl(e.target.value)}
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="postgresql://postgres:••••••@host:6543/postgres"
-                className="w-full rounded-md border border-[#E2E8F0] bg-white py-2 pr-10 pl-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0EA5E9] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30"
+                className="h-11 w-full rounded-xl border border-slate-200 bg-white pr-10 pl-3.5 font-mono text-[13px] text-[#0F172A] placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
               />
               <button
                 type="button"
                 onClick={() => setShowUri((prev) => !prev)}
-                className="absolute inset-y-0 right-2 flex items-center text-slate-400 hover:text-slate-600"
+                className="absolute inset-y-0 right-2 flex items-center rounded px-1 text-slate-400 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9]"
                 aria-label={showUri ? "Hide connection URI" : "Show connection URI"}
               >
                 {showUri ? (
@@ -150,19 +156,19 @@ export function ConnectDatabaseModal({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={resetAndClose}
                 disabled={isSubmitting}
-                className="rounded-md border border-[#E2E8F0] bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]"
+                className="btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0284C7] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#0369A1] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9] disabled:opacity-50"
+                className="btn-obsidian btn-shimmer inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[13px] font-semibold"
               >
                 {isSubmitting ? (
                   <>

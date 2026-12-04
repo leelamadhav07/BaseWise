@@ -443,18 +443,23 @@ class AuthService:
             "user": user,
         }
 
-    def revoke_refresh_token(self, raw_refresh_token: str) -> None:
+    def revoke_refresh_token(self, raw_refresh_token: str) -> Optional[int]:
         if not raw_refresh_token or not raw_refresh_token.strip():
-            return
+            return None
         token_hash = _hash_token(raw_refresh_token)
         with self._lock:
             conn = self._connect()
             try:
+                row = conn.execute(
+                    "SELECT user_id FROM refresh_tokens WHERE token_hash = ?;",
+                    (token_hash,),
+                ).fetchone()
                 with conn:
                     conn.execute(
                         "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?;",
                         (token_hash,),
                     )
+                return int(row["user_id"]) if row is not None else None
             finally:
                 conn.close()
 

@@ -1,19 +1,17 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.dependencies.auth import get_current_active_user
+from app.dependencies.database import (
+    connect_user_database,
+    disconnect_user_database,
+    get_database_status,
+)
 from app.schemas.auth import UserResponse
 from app.schemas.database import (
     DatabaseConnectionRequest,
     DatabaseConnectionResponse,
     DatabaseStatusResponse,
 )
-
-from app.dependencies.database import (
-    connect_user_database,
-    disconnect_user_database,
-    get_database_status,
-)
-from app.core.config import settings
 from app.services.schema_service import SchemaService
 
 
@@ -29,19 +27,14 @@ router = APIRouter(
 )
 def connect_database(
     request: DatabaseConnectionRequest,
-    _current_user: UserResponse = Depends(get_current_active_user),
+    current_user: UserResponse = Depends(get_current_active_user),
 ):
-
     try:
-        db_url = request.database_url
-        if not db_url or db_url == "string":
-            db_url = settings.DATABASE_URL
-
-        if not db_url:
-            raise ValueError("No database URL provided and default DATABASE_URL is not set.")
-
-        connect_user_database(db_url)
-        SchemaService.invalidate_cache()
+        db = connect_user_database(
+            database_url=request.database_url,
+            user_id=current_user.id,
+        )
+        SchemaService.invalidate_cache(database=db, user_id=current_user.id)
 
         return DatabaseConnectionResponse(
             success=True,
@@ -60,9 +53,9 @@ def connect_database(
     response_model=DatabaseStatusResponse,
 )
 def database_status(
-    _current_user: UserResponse = Depends(get_current_active_user),
+    current_user: UserResponse = Depends(get_current_active_user),
 ):
-    status = get_database_status()
+    status = get_database_status(user_id=current_user.id)
     connected = status["connected"]
     return DatabaseStatusResponse(
         connected=connected,
@@ -75,9 +68,9 @@ def database_status(
     response_model=DatabaseConnectionResponse,
 )
 def disconnect_database(
-    _current_user: UserResponse = Depends(get_current_active_user),
+    current_user: UserResponse = Depends(get_current_active_user),
 ):
-    disconnect_user_database()
+    disconnect_user_database(user_id=current_user.id)
     return DatabaseConnectionResponse(
         success=True,
         message="Database disconnected successfully",

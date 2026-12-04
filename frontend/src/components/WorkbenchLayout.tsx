@@ -1,22 +1,25 @@
-import { useCallback, useEffect, useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
+  ChevronDown,
   Database,
   History,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   TerminalSquare,
+  Unplug,
   X,
 } from "lucide-react";
 import { ApiError } from "../api/client";
-import { getDatabaseStatus } from "../api/database";
+import { disconnectDatabase, getDatabaseStatus } from "../api/database";
 import { fetchSchema, refreshSchema } from "../api/schema";
 import { useAuth } from "../context/AuthContext";
 import type { SchemaResponse } from "../types/api";
 import { BrandMark } from "./BrandMark";
 import { ConnectDatabaseModal } from "./ConnectDatabaseModal";
 import { SchemaExplorer } from "./SchemaExplorer";
-import { SignatureFooter } from "./SignatureFooter";
 
 export interface WorkbenchOutletContext {
   schema: SchemaResponse | null;
@@ -27,13 +30,33 @@ export interface WorkbenchOutletContext {
   refreshWorkspaceSchema: () => Promise<void>;
 }
 
+function getUserInitials(fullName?: string, email?: string): string {
+  const source = (fullName || email || "BW").trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 export function WorkbenchLayout() {
+  const { user } = useAuth();
+  return <WorkbenchShell key={user?.id ?? "anon"} />;
+}
+
+function WorkbenchShell() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string>("Not connected");
+  const [disconnecting, setDisconnecting] = useState(false);
   const [schema, setSchema] = useState<SchemaResponse | null>(null);
   const [schemaLoading, setSchemaLoading] = useState(true);
   const [schemaRefreshing, setSchemaRefreshing] = useState(false);
@@ -42,30 +65,44 @@ export function WorkbenchLayout() {
     null,
   );
 
+  const isWorkspaceRoute = location.pathname === "/workspace";
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setUserMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [userMenuOpen]);
+
   const loadDatabaseAndSchema = useCallback(async () => {
     setSchemaLoading(true);
     setSchemaError(null);
     try {
       const status = await getDatabaseStatus();
       setIsConnected(status.connected);
+      setStatusMessage(status.message || (status.connected ? "Connected" : "Not connected"));
 
       if (status.connected) {
         const loadedSchema = await fetchSchema();
         setSchema(loadedSchema);
       } else {
-        // Attempt default connection introspection once; if server has default DATABASE_URL
-        // configured in .env, GET /schema/ auto-connects cleanly.
-        try {
-          const loadedSchema = await fetchSchema();
-          setSchema(loadedSchema);
-          const nextStatus = await getDatabaseStatus();
-          setIsConnected(nextStatus.connected);
-        } catch {
-          setSchema(null);
-          setIsConnected(false);
-        }
+        setSchema(null);
       }
     } catch (err) {
+      setIsConnected(false);
+      setStatusMessage("Not connected");
+      setSchema(null);
       setSchemaError(
         err instanceof ApiError ? err.message : "Unable to load database status.",
       );
@@ -86,6 +123,7 @@ export function WorkbenchLayout() {
       setSchema(fresh);
       const status = await getDatabaseStatus();
       setIsConnected(status.connected);
+      setStatusMessage(status.message || (status.connected ? "Connected" : "Not connected"));
     } catch (err) {
       setSchemaError(
         err instanceof ApiError ? err.message : "Failed to refresh schema.",
@@ -97,11 +135,14 @@ export function WorkbenchLayout() {
 
   const handleConnected = useCallback(async () => {
     setIsConnected(true);
+    setStatusMessage("Postgres Connected");
     setSchemaError(null);
     setSchemaRefreshing(true);
     try {
       const fresh = await refreshSchema();
       setSchema(fresh);
+      const status = await getDatabaseStatus();
+      setStatusMessage(status.message || "Postgres Connected");
     } catch (err) {
       setSchemaError(
         err instanceof ApiError ? err.message : "Connected, but failed to load schema.",
@@ -113,15 +154,42 @@ export function WorkbenchLayout() {
 
   const handleDisconnected = useCallback(() => {
     setIsConnected(false);
+    setStatusMessage("Not connected");
     setSchema(null);
     setSchemaError(null);
+    setPendingInsert(null);
   }, []);
+
+  const handleQuickDisconnect = useCallback(async () => {
+    if (disconnecting) return;
+    setDisconnecting(true);
+    try {
+      await disconnectDatabase();
+      handleDisconnected();
+    } catch (err) {
+      setSchemaError(
+        err instanceof ApiError ? err.message : "Failed to disconnect database.",
+      );
+    } finally {
+      setDisconnecting(false);
+    }
+  }, [disconnecting, handleDisconnected]);
+
+  const handleLogout = useCallback(async () => {
+    setUserMenuOpen(false);
+    setIsConnected(false);
+    setStatusMessage("Not connected");
+    setSchema(null);
+    setSchemaError(null);
+    setPendingInsert(null);
+    await logout();
+  }, [logout]);
 
   const handleInsertIdentifier = useCallback(
     (identifier: string) => {
       setPendingInsert({ text: identifier, seq: Date.now() });
       setMobileOpen(false);
-      navigate("/");
+      navigate("/workspace");
     },
     [navigate],
   );
@@ -130,172 +198,265 @@ export function WorkbenchLayout() {
     setPendingInsert(null);
   }, []);
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col bg-[#0F172A] text-slate-100">
-      <div className="flex items-center justify-between border-b border-[#1E293B] px-4 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <BrandMark className="h-7 w-7" />
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-white">BaseWise</div>
-            <div className="text-[11px] text-slate-400">SQL Workbench</div>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => setMobileOpen(false)}
-          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
-          aria-label="Close sidebar"
-        >
-          <X className="h-4 w-4" strokeWidth={1.75} />
-        </button>
-      </div>
-
-      {/* Navigation Switcher */}
-      <nav className="space-y-1 border-b border-[#1E293B] p-3" aria-label="Workspace navigation">
-        <NavLink
-          to="/"
-          end
-          onClick={() => setMobileOpen(false)}
-          className={({ isActive }) =>
-            `flex items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition ${
-              isActive
-                ? "bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-500/30"
-                : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
-            }`
-          }
-        >
-          <TerminalSquare className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span>Query Workspace</span>
-        </NavLink>
-
-        <NavLink
-          to="/history"
-          onClick={() => setMobileOpen(false)}
-          className={({ isActive }) =>
-            `flex items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition ${
-              isActive
-                ? "bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-500/30"
-                : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
-            }`
-          }
-        >
-          <History className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span>Query History</span>
-        </NavLink>
-      </nav>
-
-      {/* Connection Status Pill */}
-      <div className="border-b border-[#1E293B] p-3">
-        <button
-          type="button"
-          onClick={() => setConnectModalOpen(true)}
-          className="flex w-full items-center justify-between rounded-md border border-[#1E293B] bg-[#111827] px-3 py-2 text-left transition hover:border-slate-700 hover:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]"
-        >
-          <span className="flex items-center gap-2">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                isConnected ? "bg-emerald-400" : "bg-amber-400"
-              }`}
-            />
-            <span className="text-xs font-medium text-slate-200">
-              {isConnected ? "Postgres Connected" : "Not Connected"}
-            </span>
-          </span>
-          <Database className="h-3.5 w-3.5 text-slate-400" strokeWidth={1.75} />
-        </button>
-      </div>
-
-      {/* Searchable Schema Explorer */}
-      <SchemaExplorer
-        schema={schema}
-        isConnected={isConnected}
-        isLoading={schemaLoading}
-        isRefreshing={schemaRefreshing}
-        error={schemaError}
-        onRefresh={handleRefreshSchema}
-        onInsertIdentifier={handleInsertIdentifier}
-        onOpenConnectModal={() => setConnectModalOpen(true)}
-      />
-
-      {/* Authenticated User Footer */}
-      <div className="border-t border-[#1E293B] bg-[#0B1120] p-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="truncate text-xs font-semibold text-slate-100">
-              {user?.full_name}
-            </div>
-            <div className="truncate text-[11px] text-slate-400">{user?.email}</div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void logout()}
-            title="Sign out"
-            aria-label="Sign out"
-            className="shrink-0 rounded-md border border-[#1E293B] bg-slate-900 p-2 text-slate-300 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]"
-          >
-            <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+  const initials = getUserInitials(user?.full_name, user?.email);
 
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC] text-slate-900">
-      {/* Desktop Left Sidebar */}
-      <aside className="hidden w-72 shrink-0 border-r border-[#1E293B] lg:sticky lg:top-0 lg:block lg:h-screen">
-        {sidebarContent}
-      </aside>
+    <div className="flex min-h-screen flex-col bg-[#F6F7F9] text-[#0F172A]">
+      {/* Frosted Top Studio Navigation Bar */}
+      <header className="sticky top-0 z-40 h-16 border-b border-slate-200/80 bg-white/85 backdrop-blur-xl">
+        <div className="flex h-full items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Left: Inspector Toggle + Brand + Segmented Pill Switcher */}
+          <div className="flex min-w-0 items-center gap-3">
+            {isWorkspaceRoute && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMobileOpen(true)}
+                  className="btn-secondary inline-flex h-9 w-9 items-center justify-center rounded-lg lg:hidden"
+                  aria-label="Open schema inspector"
+                >
+                  <Menu className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectorCollapsed((prev) => !prev)}
+                  className="btn-secondary hidden h-9 w-9 items-center justify-center rounded-lg lg:inline-flex"
+                  aria-label={inspectorCollapsed ? "Show schema inspector" : "Hide schema inspector"}
+                  title={inspectorCollapsed ? "Show schema inspector" : "Hide schema inspector"}
+                >
+                  {inspectorCollapsed ? (
+                    <PanelLeftOpen className="h-4 w-4" strokeWidth={1.75} />
+                  ) : (
+                    <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
+                  )}
+                </button>
+              </>
+            )}
 
-      {/* Mobile Drawer Sidebar */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-slate-950/60"
-            onClick={() => setMobileOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="relative z-10 h-full w-72 max-w-[85vw] border-r border-[#1E293B]">
-            {sidebarContent}
-          </aside>
-        </div>
-      )}
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+            >
+              <BrandMark className="h-7 w-7" />
+              <span className="hidden text-[16px] font-semibold tracking-[-0.02em] text-[#0F172A] sm:inline">
+                BaseWise
+              </span>
+            </Link>
 
-      {/* Main Content Shell */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile Top Bar */}
-        <header className="flex items-center justify-between border-b border-[#E2E8F0] bg-white px-4 py-2.5 lg:hidden">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            className="inline-flex items-center gap-2 rounded-md border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            aria-label="Open navigation and schema sidebar"
-          >
-            <Menu className="h-4 w-4" strokeWidth={1.75} />
-            <span>Menu</span>
-          </button>
+            {/* Segmented Pill Switcher */}
+            <nav
+              aria-label="Studio navigation"
+              className="ml-1 flex items-center gap-1 rounded-full border border-slate-200/90 bg-[#F8FAFC] p-1"
+            >
+              <NavLink
+                to="/workspace"
+                end
+                className={({ isActive }) =>
+                  `inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 ${
+                    isActive
+                      ? "bg-indigo-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-[#0F172A]"
+                  }`
+                }
+              >
+                <TerminalSquare className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Workbench</span>
+              </NavLink>
 
-          <div className="flex items-center gap-2">
-            <BrandMark className="h-6 w-6" />
-            <span className="text-sm font-semibold text-slate-900">BaseWise</span>
+              <NavLink
+                to="/history"
+                className={({ isActive }) =>
+                  `inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 ${
+                    isActive
+                      ? "bg-indigo-600 text-white shadow-xs"
+                      : "text-slate-600 hover:text-[#0F172A]"
+                  }`
+                }
+              >
+                <History className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span className="hidden sm:inline">Query History</span>
+                <span className="sm:hidden">History</span>
+              </NavLink>
+
+              <Link
+                to="/"
+                className="hidden rounded-full px-3.5 py-1.5 text-[13px] font-medium text-slate-500 hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 md:inline-flex"
+              >
+                Overview
+              </Link>
+            </nav>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setConnectModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-slate-700"
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                isConnected ? "bg-emerald-500" : "bg-amber-400"
+          {/* Right: Live DB Connection Pill + Connect/Manage + User Menu */}
+          <div className="flex items-center gap-2.5">
+            <div
+              title={statusMessage}
+              className={`hidden items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] font-medium sm:inline-flex ${
+                isConnected
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-slate-200 bg-[#F8FAFC] text-slate-600"
               }`}
-            />
-            <span>{isConnected ? "DB" : "Connect"}</span>
-          </button>
-        </header>
+            >
+              <span className="relative flex h-2 w-2">
+                {isConnected && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
+                )}
+                <span
+                  className={`relative inline-flex h-2 w-2 rounded-full ${
+                    isConnected ? "bg-emerald-500" : "bg-amber-400"
+                  }`}
+                />
+              </span>
+              <span>{isConnected ? "PostgreSQL Connected" : "Not Connected"}</span>
+            </div>
 
-        <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-6xl">
+            <button
+              type="button"
+              onClick={() => setConnectModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium ${
+                isConnected ? "btn-secondary" : "btn-obsidian"
+              }`}
+            >
+              <Database className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span className="hidden md:inline">
+                {isConnected ? "Manage DB" : "Connect DB"}
+              </span>
+            </button>
+
+            {isConnected && (
+              <button
+                type="button"
+                onClick={() => void handleQuickDisconnect()}
+                disabled={disconnecting}
+                title="Disconnect database"
+                aria-label="Disconnect database"
+                className="btn-secondary hidden h-9 w-9 items-center justify-center rounded-full text-rose-600 hover:border-rose-200 hover:bg-rose-50 sm:inline-flex"
+              >
+                <Unplug className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            )}
+
+            {/* User Avatar Menu */}
+            <div ref={userMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setUserMenuOpen((prev) => !prev)}
+                aria-expanded={userMenuOpen}
+                aria-haspopup="menu"
+                className="btn-secondary inline-flex items-center gap-2 rounded-full py-1 pr-2.5 pl-1"
+              >
+                <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#0F172A] text-[11px] font-semibold text-white">
+                  {initials}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-500 transition-transform ${
+                    userMenuOpen ? "rotate-180" : ""
+                  }`}
+                  strokeWidth={1.75}
+                />
+              </button>
+
+              {userMenuOpen && (
+                <div
+                  role="menu"
+                  className="surface-elevated absolute right-0 mt-2 w-60 overflow-hidden rounded-2xl p-1.5 animate-fadeIn"
+                >
+                  <div className="border-b border-slate-100 px-3 py-2.5">
+                    <div className="truncate text-[13px] font-semibold text-[#0F172A]">
+                      {user?.full_name}
+                    </div>
+                    <div className="truncate text-[12px] text-slate-500">{user?.email}</div>
+                  </div>
+
+                  <div className="py-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        setConnectModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-slate-700 hover:bg-slate-50 sm:hidden"
+                    >
+                      <Database className="h-3.5 w-3.5 text-slate-400" strokeWidth={1.75} />
+                      <span>{isConnected ? "Manage DB" : "Connect DB"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleLogout()}
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-rose-600 hover:bg-rose-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Studio Body: Collapsible Light Schema Inspector + Main Canvas */}
+      <div className="flex min-h-0 flex-1">
+        {isWorkspaceRoute && !inspectorCollapsed && (
+          <aside className="hidden w-72 shrink-0 border-r border-slate-200/80 bg-white lg:sticky lg:top-16 lg:flex lg:h-[calc(100vh-4rem)] lg:flex-col">
+            <SchemaExplorer
+              schema={schema}
+              isConnected={isConnected}
+              isLoading={schemaLoading}
+              isRefreshing={schemaRefreshing}
+              error={schemaError}
+              onRefresh={handleRefreshSchema}
+              onInsertIdentifier={handleInsertIdentifier}
+              onOpenConnectModal={() => setConnectModalOpen(true)}
+            />
+          </aside>
+        )}
+
+        {/* Mobile Schema Inspector Drawer */}
+        {isWorkspaceRoute && mobileOpen && (
+          <div className="fixed inset-0 z-50 flex lg:hidden">
+            <div
+              className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs"
+              onClick={() => setMobileOpen(false)}
+              aria-hidden="true"
+            />
+            <aside className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col border-r border-slate-200 bg-white shadow-2xl">
+              <div className="flex h-14 items-center justify-between border-b border-slate-200/80 px-4">
+                <span className="text-[14px] font-semibold text-[#0F172A]">
+                  Schema Inspector
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileOpen(false)}
+                  className="btn-secondary rounded-lg p-1.5"
+                  aria-label="Close schema inspector"
+                >
+                  <X className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </div>
+              <SchemaExplorer
+                schema={schema}
+                isConnected={isConnected}
+                isLoading={schemaLoading}
+                isRefreshing={schemaRefreshing}
+                error={schemaError}
+                onRefresh={handleRefreshSchema}
+                onInsertIdentifier={handleInsertIdentifier}
+                onOpenConnectModal={() => {
+                  setMobileOpen(false);
+                  setConnectModalOpen(true);
+                }}
+              />
+            </aside>
+          </div>
+        )}
+
+        <main className="min-w-0 flex-1">
+          <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
             <Outlet
               context={
                 {
@@ -310,8 +471,6 @@ export function WorkbenchLayout() {
             />
           </div>
         </main>
-
-        <SignatureFooter />
       </div>
 
       <ConnectDatabaseModal

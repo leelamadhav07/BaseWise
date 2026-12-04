@@ -143,14 +143,14 @@ def test_connect_user_database_invalidates_schema_cache(monkeypatch):
         ]
     )
     fake_old_db = _FakeDatabase(_CountingConnection(cursor))
-    SchemaService(fake_old_db, cache_ttl_seconds=300).get_schema()
+    SchemaService(fake_old_db, cache_ttl_seconds=300, user_id=7).get_schema()
     assert cursor.execute_calls == 3
 
     fake_new_db = MagicMock()
-    monkeypatch.setattr(db_dep, "database", MagicMock(is_connected=lambda: False))
+    fake_new_db.is_connected.return_value = True
     monkeypatch.setattr(db_dep, "Database", lambda url: fake_new_db)
 
-    db_dep.connect_user_database("postgresql://user:pass@localhost:5432/newdb")
+    db_dep.connect_user_database("postgresql://user:pass@localhost:5432/newdb", user_id=7)
     # Cache should be empty after reconnect so calling get_schema re-queries DB
-    SchemaService(fake_old_db, cache_ttl_seconds=300).get_schema()
+    SchemaService(fake_old_db, cache_ttl_seconds=300, user_id=7).get_schema()
     assert cursor.execute_calls == 6

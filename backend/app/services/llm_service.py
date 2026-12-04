@@ -18,6 +18,45 @@ DEFAULT_MAX_CONTEXT_TURNS = 3
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_COOLDOWN_SECONDS = 60
+OFF_TOPIC_ERROR_MESSAGE = (
+    "Your prompt doesn't appear to be a database query. "
+    "Ask a question about your connected tables or columns."
+)
+
+_GREETINGS_AND_FILLER = {
+    "hi",
+    "hai",
+    "hii",
+    "hello",
+    "helo",
+    "hey",
+    "hola",
+    "namaste",
+    "yo",
+    "sup",
+    "ok",
+    "okay",
+    "thanks",
+    "thank you",
+    "thx",
+    "bye",
+    "goodbye",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "how are you",
+    "who are you",
+    "what can you do",
+    "help",
+    "test",
+    "testing",
+}
+
+
+def _is_conversational_filler(question: str) -> bool:
+    normalized = re.sub(r"[^\w\s]", "", question).strip().lower()
+    normalized = re.sub(r"\s+", " ", normalized)
+    return not normalized or normalized in _GREETINGS_AND_FILLER
 
 _SECRET_REDACTION_RE = re.compile(
     r"(gsk_[A-Za-z0-9_\-]+|AIza[A-Za-z0-9_\-]+|Bearer\s+[A-Za-z0-9._\-]+|postgres(?:ql)?://[^\s\"']+)",
@@ -226,6 +265,9 @@ class LLMService:
         schema: dict,
         conversation_context: Optional[list[dict[str, str]]] = None,
     ) -> str:
+        if _is_conversational_filler(question):
+            raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
+
         context_block = ""
         recent_turns = (conversation_context or [])[-DEFAULT_MAX_CONTEXT_TURNS:]
         if recent_turns:
@@ -261,9 +303,10 @@ RULES:
    GRANT, REVOKE, COPY, EXECUTE, or MERGE).
 8. For INSERT, UPDATE, and DELETE, include RETURNING * where appropriate so affected records can be verified.
 9. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE statements (never omit WHERE or use WHERE 1=1 / WHERE TRUE).
-10. Return ONLY the SQL query.
-11. Do not include markdown code fences.
-12. Do not include explanations.
+10. If the user's request is a greeting, conversational filler, or unrelated to querying/updating the provided database schema, DO NOT fabricate a SQL query or a SELECT ... LIMIT 0 dummy query. Return ONLY the exact token: OFF_TOPIC
+11. Return ONLY the SQL query (or OFF_TOPIC).
+12. Do not include markdown code fences.
+13. Do not include explanations.
 
 Return the SQL query now.
 """
@@ -271,7 +314,10 @@ Return the SQL query now.
             system_prompt="You generate safe, valid PostgreSQL SQL queries for read and controlled data-modification requests.",
             user_prompt=prompt,
         )
-        return _strip_sql_fences(content)
+        cleaned = _strip_sql_fences(content)
+        if cleaned.strip().upper() == "OFF_TOPIC" or cleaned.strip().upper().startswith("OFF_TOPIC"):
+            raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
+        return cleaned
 
     def fix_sql(
         self,

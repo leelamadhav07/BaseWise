@@ -1,6 +1,7 @@
 import pytest
 
 from app.dependencies.auth import get_auth_rate_limiter
+from app.dependencies.database import database_manager
 from app.services.schema_service import SchemaService
 
 
@@ -13,4 +14,5 @@ def isolated_test_env(monkeypatch, tmp_path):
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-chars-long")
     get_auth_rate_limiter().reset()
+    database_manager.reset()
     SchemaService.invalidate_cache()

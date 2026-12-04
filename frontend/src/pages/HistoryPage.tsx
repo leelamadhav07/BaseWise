@@ -113,7 +113,7 @@ export function HistoryPage() {
     try {
       const rerunResponse = await rerunHistoryEntry(entryId);
       setSelectedEntry(null);
-      navigate("/", { state: { rerunResponse } });
+      navigate("/workspace", { state: { rerunResponse } });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to re-run query.");
     } finally {
@@ -153,14 +153,12 @@ export function HistoryPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-            Query History
-          </h1>
-          <p className="text-xs text-slate-500">
+          <h1 className="type-workbench-title text-[#0F172A]">Query History</h1>
+          <p className="mt-1 text-[15px] leading-[1.6] text-slate-600">
             Per-user persisted execution log with safe re-runs and sanitized CSV/JSON exports.
           </p>
         </div>
-        <span className="rounded border border-[#E2E8F0] bg-white px-2.5 py-1 font-mono text-xs text-slate-600 tabular-nums">
+        <span className="rounded-full border border-slate-200 bg-white px-3 py-1 font-mono text-[12px] font-medium text-slate-600 tabular-nums">
           {total} {total === 1 ? "entry" : "entries"}
         </span>
       </div>
@@ -168,11 +166,11 @@ export function HistoryPage() {
       {/* Filters */}
       <form
         onSubmit={handleSearchSubmit}
-        className="flex flex-col gap-2.5 rounded-lg border border-[#E2E8F0] bg-white p-3 shadow-xs sm:flex-row sm:items-center"
+        className="surface-card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center"
       >
         <div className="relative flex-1">
           <Search
-            className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
             strokeWidth={1.75}
           />
           <input
@@ -180,7 +178,7 @@ export function HistoryPage() {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search questions, SQL, or answers..."
-            className="w-full rounded-md border border-[#E2E8F0] bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0EA5E9] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30"
+            className="h-10 w-full rounded-xl border border-slate-200 bg-white pr-3 pl-10 text-[14px] text-[#0F172A] placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/25"
           />
         </div>
 
@@ -191,7 +189,7 @@ export function HistoryPage() {
             setStatusFilter(e.target.value);
           }}
           aria-label="Filter by status"
-          className="rounded-md border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-[#0EA5E9] focus:outline-none"
+          className="h-10 rounded-xl border border-slate-200 bg-white px-3.5 text-[14px] font-medium text-slate-700 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/25"
         >
           <option value="">All statuses</option>
           <option value="executed">executed</option>
@@ -203,34 +201,34 @@ export function HistoryPage() {
 
         <button
           type="submit"
-          className="rounded-md bg-[#0284C7] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#0369A1]"
+          className="btn-obsidian btn-shimmer h-10 rounded-xl px-4 text-[14px] font-semibold"
         >
           Search
         </button>
       </form>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+        <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-[14px] text-rose-800">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" strokeWidth={1.75} />
           <span>{error}</span>
         </div>
       )}
 
       {/* History Table */}
-      <div className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white shadow-xs">
+      <div className="surface-card overflow-hidden rounded-2xl">
         {isLoading ? (
-          <div className="flex items-center gap-2 px-4 py-10 text-sm text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin text-[#0284C7]" strokeWidth={1.75} />
+          <div className="flex items-center gap-2.5 px-5 py-10 text-[15px] text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin text-sky-600" strokeWidth={1.75} />
             <span>Loading query history...</span>
           </div>
         ) : items.length === 0 ? (
-          <div className="px-4 py-10 text-center text-sm text-slate-500">
+          <div className="px-5 py-12 text-center text-[15px] text-slate-500">
             No history entries match your current filter.
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="min-w-full border-collapse text-left text-xs">
-              <thead className="border-b border-[#E2E8F0] bg-slate-50 text-[11px] font-semibold tracking-wide text-slate-600 uppercase">
+            <table className="min-w-full border-collapse text-left text-[13px]">
+              <thead className="border-b border-slate-200 bg-[#F8FAFC] text-[12px] font-semibold tracking-wider text-slate-500 uppercase">
                 <tr>
                   <th className="px-4 py-2.5">Question &amp; SQL</th>
                   <th className="px-3 py-2.5">Status</th>
@@ -247,7 +245,7 @@ export function HistoryPage() {
                       <button
                         type="button"
                         onClick={() => void handleOpenDetail(item.id)}
-                        className="block text-left font-medium text-slate-900 hover:text-[#0284C7]"
+                        className="block text-left text-[14px] font-medium text-[#0F172A] hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
                       >
                         {item.question}
                       </button>
@@ -293,7 +291,7 @@ export function HistoryPage() {
                           disabled={actionBusy}
                           title="Re-run query"
                           aria-label={`Re-run query ${item.id}`}
-                          className="rounded p-1.5 text-sky-600 hover:bg-sky-50 disabled:opacity-40"
+                          className="rounded-lg p-1.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-40"
                         >
                           <Play className="h-3.5 w-3.5" strokeWidth={1.75} />
                         </button>
@@ -329,17 +327,17 @@ export function HistoryPage() {
         )}
 
         {/* Pagination Controls */}
-        <div className="flex items-center justify-between border-t border-[#E2E8F0] bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600">
-          <span className="font-mono text-[11px] tabular-nums">
+        <div className="flex items-center justify-between border-t border-slate-200/80 bg-[#F8FAFC] px-4 py-3 text-[13px] text-slate-600">
+          <span className="font-mono text-[12px] tabular-nums">
             Showing {total === 0 ? 0 : offset + 1}–{Math.min(offset + items.length, total)} of{" "}
             {total}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
               disabled={offset === 0 || isLoading}
-              className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[13px] font-medium"
             >
               <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>Prev</span>
@@ -348,7 +346,7 @@ export function HistoryPage() {
               type="button"
               onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
               disabled={!hasMore || isLoading}
-              className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[13px] font-medium"
             >
               <span>Next</span>
               <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />

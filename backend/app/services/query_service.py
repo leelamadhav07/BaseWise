@@ -1,3 +1,4 @@
+import inspect
 import logging
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from app.dependencies.database import get_database
+from app.dependencies.database import get_database, resolve_user_database
 from app.services.history_service import DEFAULT_HISTORY_DB_PATH, HistoryService
 from app.services.schema_service import SchemaService
 from app.services.llm_service import DEFAULT_MAX_PREVIEW_ROWS, LLMService
@@ -80,8 +81,12 @@ class QueryService:
         user_id: Optional[int] = None,
         use_context: bool = True,
     ) -> dict:
-        database = get_database()
-        schema_service = SchemaService(database)
+        database = resolve_user_database(get_database, user_id)
+        schema_service = (
+            SchemaService(database, user_id=user_id)
+            if "user_id" in inspect.signature(SchemaService).parameters
+            else SchemaService(database)
+        )
         schema = schema_service.get_schema()
 
         conversation_context = self._get_user_context(user_id=user_id, use_context=use_context)
@@ -350,7 +355,7 @@ class QueryService:
         llm_provider = entry.get("llm_provider")
         llm_model = entry.get("llm_model")
 
-        database = get_database()
+        database = resolve_user_database(get_database, user_id)
         try:
             if is_mutation:
                 result = self.sql_execution_service.execute(

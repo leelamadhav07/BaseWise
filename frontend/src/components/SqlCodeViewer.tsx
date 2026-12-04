@@ -51,10 +51,13 @@ const SQL_KEYWORDS = new Set([
   "MIN",
   "MAX",
   "COALESCE",
+  "ROUND",
   "LIKE",
   "ILIKE",
   "BETWEEN",
   "EXISTS",
+  "NOW",
+  "INTERVAL",
 ]);
 
 interface TokenPart {
@@ -62,15 +65,16 @@ interface TokenPart {
   kind: "keyword" | "string" | "number" | "operator" | "plain";
 }
 
-function tokenizeSql(sql: string): TokenPart[] {
-  const regex = /('(?:''|[^'])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b|[(),.*;=<>!+\-*/]+|\s+)/g;
+function tokenizeLine(line: string): TokenPart[] {
+  const regex =
+    /('(?:''|[^'])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b|[(),.*;=<>!+\-*/]+|\s+)/g;
   const parts: TokenPart[] = [];
   let match: RegExpExecArray | null;
   let lastIndex = 0;
 
-  while ((match = regex.exec(sql)) !== null) {
+  while ((match = regex.exec(line)) !== null) {
     if (match.index > lastIndex) {
-      parts.push({ text: sql.slice(lastIndex, match.index), kind: "plain" });
+      parts.push({ text: line.slice(lastIndex, match.index), kind: "plain" });
     }
     const token = match[0];
     if (token.startsWith("'")) {
@@ -87,17 +91,14 @@ function tokenizeSql(sql: string): TokenPart[] {
     lastIndex = regex.lastIndex;
   }
 
-  if (lastIndex < sql.length) {
-    parts.push({ text: sql.slice(lastIndex), kind: "plain" });
+  if (lastIndex < line.length) {
+    parts.push({ text: line.slice(lastIndex), kind: "plain" });
   }
   return parts;
 }
 
 function getRiskBadgeStyle(riskLevel?: string | null, safe?: boolean): string {
-  if (safe === false || riskLevel === "blocked") {
-    return "border-rose-500/30 bg-rose-500/10 text-rose-300";
-  }
-  if (riskLevel === "high") {
+  if (safe === false || riskLevel === "blocked" || riskLevel === "high") {
     return "border-rose-500/30 bg-rose-500/10 text-rose-300";
   }
   if (riskLevel === "medium") {
@@ -122,7 +123,10 @@ export function SqlCodeViewer({
   label = "Generated SQL",
 }: SqlCodeViewerProps) {
   const [copied, setCopied] = useState(false);
-  const tokens = useMemo(() => tokenizeSql(sql), [sql]);
+  const tokenizedLines = useMemo(
+    () => sql.split("\n").map((line) => tokenizeLine(line)),
+    [sql],
+  );
 
   const handleCopy = async () => {
     try {
@@ -135,20 +139,20 @@ export function SqlCodeViewer({
   };
 
   return (
-    <div className="overflow-hidden rounded-lg border border-slate-800 bg-[#0B1120]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F172A] px-3.5 py-2">
+    <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0D1117] shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#161B22] px-4 py-2.5">
         <div className="flex items-center gap-2.5">
-          <span className="font-mono text-xs font-medium tracking-wide text-slate-300">
+          <span className="font-mono text-[12px] font-medium tracking-wide text-slate-300">
             {label}
           </span>
           {(safe !== undefined || riskLevel) && (
             <span
-              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${getRiskBadgeStyle(riskLevel, safe)}`}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[12px] font-medium tabular-nums ${getRiskBadgeStyle(riskLevel, safe)}`}
             >
               {safe === false || riskLevel === "blocked" || riskLevel === "high" ? (
-                <ShieldAlert className="h-3 w-3" strokeWidth={1.75} />
+                <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
               ) : (
-                <ShieldCheck className="h-3 w-3" strokeWidth={1.75} />
+                <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
               )}
               <span>
                 {safe === false ? "blocked" : riskLevel || "validated"}
@@ -161,11 +165,11 @@ export function SqlCodeViewer({
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1.5 rounded border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-[12px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 active:scale-[0.98]"
         >
           {copied ? (
             <>
-              <Check className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.75} />
+              <Check className="h-3.5 w-3.5 text-emerald-400" strokeWidth={2} />
               <span className="text-emerald-300">Copied</span>
             </>
           ) : (
@@ -177,41 +181,56 @@ export function SqlCodeViewer({
         </button>
       </div>
 
-      <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-6 text-slate-100">
-        <code>
-          {tokens.map((part, idx) => {
-            if (part.kind === "keyword") {
-              return (
-                <span key={idx} className="font-semibold text-sky-400">
-                  {part.text}
-                </span>
-              );
-            }
-            if (part.kind === "string") {
-              return (
-                <span key={idx} className="text-emerald-300">
-                  {part.text}
-                </span>
-              );
-            }
-            if (part.kind === "number") {
-              return (
-                <span key={idx} className="text-amber-300">
-                  {part.text}
-                </span>
-              );
-            }
-            if (part.kind === "operator") {
-              return (
-                <span key={idx} className="text-slate-400">
-                  {part.text}
-                </span>
-              );
-            }
-            return <span key={idx}>{part.text}</span>;
-          })}
-        </code>
-      </pre>
+      <div className="overflow-x-auto p-4 font-mono text-[13px] leading-6 text-slate-100">
+        <table className="w-full border-collapse">
+          <tbody>
+            {tokenizedLines.map((lineTokens, lineIdx) => (
+              <tr key={lineIdx}>
+                <td className="w-8 pr-4 text-right text-[12px] text-slate-600 select-none tabular-nums">
+                  {lineIdx + 1}
+                </td>
+                <td className="whitespace-pre">
+                  {lineTokens.length === 0 ? (
+                    <span>&nbsp;</span>
+                  ) : (
+                    lineTokens.map((part, idx) => {
+                      if (part.kind === "keyword") {
+                        return (
+                          <span key={idx} className="font-semibold text-indigo-300">
+                            {part.text}
+                          </span>
+                        );
+                      }
+                      if (part.kind === "string") {
+                        return (
+                          <span key={idx} className="text-emerald-300">
+                            {part.text}
+                          </span>
+                        );
+                      }
+                      if (part.kind === "number") {
+                        return (
+                          <span key={idx} className="text-amber-300">
+                            {part.text}
+                          </span>
+                        );
+                      }
+                      if (part.kind === "operator") {
+                        return (
+                          <span key={idx} className="text-slate-400">
+                            {part.text}
+                          </span>
+                        );
+                      }
+                      return <span key={idx}>{part.text}</span>;
+                    })
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
