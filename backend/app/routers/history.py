@@ -106,6 +106,8 @@ def rerun_history_entry(
         return service.rerun_history_entry(entry_id, user_id=current_user.id)
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:

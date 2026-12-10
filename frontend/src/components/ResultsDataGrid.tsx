@@ -35,27 +35,27 @@ export function ResultsDataGrid({ result, title = "Query Results" }: ResultsData
   });
 
   return (
-    <div className="surface-card overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-[#F8FAFC] px-4 py-3">
+    <div className="surface-hairline overflow-hidden rounded-xl">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E5E5] bg-[#FBFBFB] px-4 py-3">
         <div className="flex items-center gap-2">
-          <Table2 className="h-4 w-4 text-slate-500" strokeWidth={1.75} />
-          <h3 className="text-[12px] font-semibold tracking-wider text-slate-600 uppercase">
+          <Table2 className="h-4 w-4 text-[#646567]" strokeWidth={1.75} />
+          <h3 className="font-mono text-[12px] font-medium tracking-wider text-[#151515] uppercase">
             {title}
           </h3>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-[12px] text-slate-600 tabular-nums">
-          <span className="rounded-md border border-slate-200 bg-white px-2.5 py-0.5 font-mono font-medium">
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#3A3B3C] tabular-nums">
+          <span className="rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 font-mono font-medium">
             {row_count} {row_count === 1 ? "row" : "rows"}
           </span>
           {rows_affected !== undefined && rows_affected !== null && (
-            <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-mono font-medium text-indigo-700">
+            <span className="rounded border border-[#E5E5E5] bg-[#F4F7F7] px-2.5 py-0.5 font-mono font-medium text-[#151515]">
               {rows_affected} affected
             </span>
           )}
           {execution_time_ms !== undefined && execution_time_ms !== null && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-0.5 font-mono">
-              <Clock className="h-3 w-3 text-slate-400" strokeWidth={1.75} />
+            <span className="inline-flex items-center gap-1 rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 font-mono text-[#646567]">
+              <Clock className="h-3 w-3" strokeWidth={1.75} />
               {execution_time_ms.toFixed(1)} ms
             </span>
           )}
@@ -83,15 +83,15 @@ export function ResultsDataGrid({ result, title = "Query Results" }: ResultsData
           <table
             className={`${compactTable ? "min-w-[280px]" : "min-w-full"} border-collapse text-left text-[13px]`}
           >
-            <thead className="sticky top-0 z-10 bg-[#F8FAFC]/95 backdrop-blur-xs">
-              <tr className="border-b border-slate-200">
-                <th className="w-12 border-r border-slate-200 px-3 py-2.5 text-right font-mono text-[12px] font-medium text-slate-400">
+            <thead className="sticky top-0 z-10 bg-[#FBFBFB]">
+              <tr className="border-b border-[#E5E5E5]">
+                <th className="w-12 border-r border-[#F0F0F0] px-3 py-2.5 text-right font-mono text-[12px] font-medium text-[#646567]">
                   #
                 </th>
                 {columns.map((col, idx) => (
                   <th
                     key={`${col}-${idx}`}
-                    className={`whitespace-nowrap border-r border-slate-200 px-4 py-2.5 font-mono text-[12px] font-semibold text-slate-700 last:border-r-0 ${
+                    className={`whitespace-nowrap border-r border-[#F0F0F0] px-4 py-2.5 font-mono text-[12px] font-medium text-[#151515] last:border-r-0 ${
                       numericColumns[idx] ? "text-right" : "text-left"
                     }`}
                   >
@@ -100,10 +100,10 @@ export function ResultsDataGrid({ result, title = "Query Results" }: ResultsData
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200/80">
+            <tbody className="divide-y divide-[#F0F0F0] bg-white">
               {rows.map((row, rowIdx) => (
-                <tr key={rowIdx} className="transition-colors hover:bg-[#F8FAFC]">
-                  <td className="border-r border-slate-200 bg-[#F8FAFC]/60 px-3 py-2.5 text-right font-mono text-[12px] text-slate-400 tabular-nums">
+                <tr key={rowIdx} className="transition-colors hover:bg-[#FBFBFB]">
+                  <td className="border-r border-[#F0F0F0] bg-[#FBFBFB] px-3 py-2.5 text-right font-mono text-[12px] text-[#646567] tabular-nums">
                     {rowIdx + 1}
                   </td>
                   {columns.map((_, colIdx) => {
@@ -113,9 +113,9 @@ export function ResultsDataGrid({ result, title = "Query Results" }: ResultsData
                     return (
                       <td
                         key={colIdx}
-                        className={`max-w-[340px] truncate border-r border-slate-200 px-4 py-2.5 font-mono text-[13px] last:border-r-0 ${
+                        className={`max-w-[340px] truncate border-r border-[#F0F0F0] px-4 py-2.5 font-mono text-[13px] last:border-r-0 ${
                           numericCol ? "text-right" : "text-left"
-                        } ${numericCell ? "text-[#0F172A] tabular-nums" : "text-slate-700"}`}
+                        } ${numericCell ? "text-[#151515] tabular-nums" : "text-[#3A3B3C]"}`}
                         title={cell === null || cell === undefined ? "NULL" : formatCellValue(cell)}
                       >
                         {cell === null || cell === undefined ? (

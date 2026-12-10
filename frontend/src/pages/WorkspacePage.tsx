@@ -72,16 +72,18 @@ export function WorkspacePage() {
     wasConnectedRef.current = isConnected;
   }, [isConnected]);
 
-  // Pick up rerun response forwarded from HistoryPage
+  // Pick up rerun response forwarded from HistoryPage (only when connected)
   useEffect(() => {
     const state = location.state as { rerunResponse?: QueryResponse } | null;
     if (state?.rerunResponse) {
-      setResponse(state.rerunResponse);
-      setQuestion(state.rerunResponse.question);
-      setError(null);
+      if (isConnected) {
+        setResponse(state.rerunResponse);
+        setQuestion(state.rerunResponse.question);
+        setError(null);
+      }
       window.history.replaceState({}, document.title);
     }
-  }, [location.state]);
+  }, [location.state, isConnected]);
 
   // Insert table/column identifiers clicked in SchemaExplorer
   useEffect(() => {
@@ -201,8 +203,8 @@ export function WorkspacePage() {
       {/* Studio Workspace Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="type-workbench-title text-[#0F172A]">SQL Workbench</h1>
-          <p className="mt-1 text-[15px] leading-[1.6] text-slate-600">
+          <h1 className="type-workbench-title">SQL Workbench</h1>
+          <p className="mt-1 text-[15px] leading-[1.6] text-[#646567]">
             Compose natural-language queries or stage AST-guarded updates against your
             connected PostgreSQL schema.
           </p>
@@ -212,18 +214,18 @@ export function WorkspacePage() {
           <button
             type="button"
             onClick={openConnectModal}
-            className="btn-obsidian btn-shimmer inline-flex items-center gap-2 rounded-full px-4 py-2 text-[14px] font-medium"
+            className="btn-prisma-primary inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] shadow-[0_8px_22px_-6px_rgba(245,158,11,0.32),0_2px_6px_rgba(0,0,0,0.14)]"
           >
             <Database className="h-4 w-4" strokeWidth={1.75} />
-            <span>Connect PostgreSQL Database</span>
+            <span>Connect Database</span>
           </button>
         )}
       </div>
 
-      {/* Elevated Command Composer Card */}
+      {/* Crisp White Query Composer with Warm Rim */}
       <form
         onSubmit={handleFormSubmit}
-        className="surface-elevated overflow-hidden rounded-2xl"
+        className="overflow-hidden rounded-2xl border border-[#E5E5E5] bg-white shadow-[0_8px_30px_-14px_rgba(245,158,11,0.18)]"
       >
         <div className="p-5">
           <label htmlFor="query-composer" className="sr-only">
@@ -241,7 +243,7 @@ export function WorkspacePage() {
                 ? "Ask in plain English (e.g., Show top 10 customers by total order value)..."
                 : "Connect a PostgreSQL database to inspect schemas and run queries..."
             }
-            className="min-h-[84px] w-full resize-none border-0 bg-transparent text-[16px] leading-[1.6] text-[#0F172A] placeholder:text-slate-400 focus:outline-none"
+            className="min-h-[84px] w-full resize-none border-0 bg-transparent text-[16px] leading-[1.6] text-[#151515] placeholder:text-[#646567]/60 focus:outline-none"
           />
 
           {/* Dynamic Starter Chips */}
@@ -256,31 +258,44 @@ export function WorkspacePage() {
                   setQuestion(chip);
                   textareaRef.current?.focus();
                 }}
-                className="rounded-full border border-slate-200/90 bg-[#F8FAFC] px-3 py-1 text-[12px] font-medium text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-slate-200/90 disabled:hover:bg-[#F8FAFC] disabled:hover:text-slate-600"
+                className="rounded-full border border-[#E5E5E5] bg-[#FFFBF7] px-3 py-1 text-[12px] font-medium text-[#3A3B3C] transition-colors hover:border-[#F59E0B]/50 hover:bg-[#FFF5EB] hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]/30 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {chip}
               </button>
             ))}
           </div>
+
+          {!isConnected && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F3E2CE] bg-gradient-to-r from-[#FFF5EB] via-[#FDF9F3] to-[#F4F7F7] px-3.5 py-2.5 text-[13px] text-[#3A3B3C]">
+              <span>Connect a database first to execute or re-run queries.</span>
+              <button
+                type="button"
+                onClick={openConnectModal}
+                className="font-medium text-[#151515] underline decoration-[#F59E0B] decoration-2 underline-offset-4 hover:text-[#3A3B3C]"
+              >
+                Connect Database
+              </button>
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 bg-[#F8FAFC] px-5 py-3">
-          {/* Electric Indigo Multi-Turn Context Pill Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E5E5] bg-[#FFFBF7] px-5 py-3">
+          {/* Multi-Turn Context Switch */}
           <button
             type="button"
             role="switch"
             aria-checked={useContext}
             disabled={!isConnected}
             onClick={() => setUseContext((prev) => !prev)}
-            className="inline-flex items-center gap-2.5 rounded-full py-1 pr-2 text-[13px] font-medium text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-2.5 rounded-lg py-1 pr-2 text-[13px] font-medium text-[#3A3B3C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span
               className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                useContext ? "bg-indigo-600" : "bg-slate-300"
+                useContext ? "bg-[#00BBCB]" : "bg-[#DBDBDB]"
               }`}
             >
               <span
-                className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
                   useContext ? "translate-x-4.5" : "translate-x-1"
                 }`}
               />
@@ -289,15 +304,15 @@ export function WorkspacePage() {
           </button>
 
           <div className="flex items-center gap-3">
-            <span className="hidden rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-slate-400 sm:inline-block">
+            <span className="hidden rounded border border-[#E5E5E5] bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-[#646567] sm:inline-block">
               ⌘ + Enter
             </span>
 
             <button
               type="submit"
               disabled={!isConnected || !question.trim() || isRunning || isConfirming}
-              title={!isConnected ? "Connect a PostgreSQL database first" : undefined}
-              className="btn-obsidian btn-shimmer inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] font-semibold"
+              title={!isConnected ? "Connect a database first to execute or re-run queries." : undefined}
+              className="btn-prisma-primary inline-flex items-center gap-2 rounded-full px-5 py-2 text-[14px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.35)]"
             >
               {isRunning ? (
                 <>
@@ -365,19 +380,19 @@ export function WorkspacePage() {
                 </div>
               )}
 
-              {/* Natural-Language Answer Banner + Telemetry */}
+              {/* Answer Summary Box (Warm Pastel Gradient) */}
               {(response.answer || response.llm_provider || response.retries_used > 0) && (
-                <div className="surface-card rounded-2xl p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3">
-                    <div className="flex items-center gap-2 text-[12px] font-semibold tracking-wider text-slate-600 uppercase">
-                      <MessageSquareText className="h-4 w-4 text-indigo-600" strokeWidth={1.75} />
+                <div className="rounded-2xl border border-[#E5E5E5] bg-gradient-to-br from-[#FFF9F2] via-white to-[#F4F7F7] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E5E5] pb-3">
+                    <div className="flex items-center gap-2 font-mono text-[12px] font-medium tracking-wider text-[#151515] uppercase">
+                      <MessageSquareText className="h-4 w-4 text-[#00BBCB]" strokeWidth={1.75} />
                       <span>Answer Summary</span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums">
                       {response.llm_provider && (
-                        <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-700">
-                          <Cpu className="h-3 w-3" strokeWidth={1.75} />
+                        <span className="inline-flex items-center gap-1.5 rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 font-medium text-[#151515]">
+                          <Cpu className="h-3 w-3 text-[#00BBCB]" strokeWidth={1.75} />
                           <span>
                             {formatProviderName(response.llm_provider)}
                             {response.llm_model ? ` · ${response.llm_model}` : ""}
@@ -385,8 +400,8 @@ export function WorkspacePage() {
                         </span>
                       )}
                       {response.retries_used > 0 && (
-                        <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800">
-                          <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+                        <span className="inline-flex items-center gap-1.5 rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 font-medium text-[#151515]">
+                          <RotateCcw className="h-3 w-3 text-[#00BBCB]" strokeWidth={1.75} />
                           <span>
                             Self-corrected ({response.retries_used}{" "}
                             {response.retries_used === 1 ? "retry" : "retries"})
@@ -395,7 +410,7 @@ export function WorkspacePage() {
                       )}
                       {response.result?.execution_time_ms !== undefined &&
                         response.result?.execution_time_ms !== null && (
-                          <span className="rounded-md border border-slate-200 bg-[#F8FAFC] px-2.5 py-0.5 text-slate-600">
+                          <span className="rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 text-[#646567]">
                             {response.result.execution_time_ms.toFixed(1)} ms
                           </span>
                         )}
@@ -403,11 +418,11 @@ export function WorkspacePage() {
                   </div>
 
                   {response.answer ? (
-                    <p className="mt-3.5 text-[15px] leading-[1.6] text-[#0F172A]">
+                    <p className="mt-3.5 text-[15px] leading-[1.6] text-[#151515]">
                       {response.answer}
                     </p>
                   ) : (
-                    <p className="mt-3.5 text-[14px] text-slate-500">
+                    <p className="mt-3.5 text-[14px] text-[#646567]">
                       Natural-language summary unavailable; inspect the SQL and result grid below.
                     </p>
                   )}
@@ -431,39 +446,35 @@ export function WorkspacePage() {
         </div>
       )}
 
-      {/* Calm Empty State */}
+      {/* Warm Light-Orange Empty State */}
       {!isRunning && !response && !error && (
-        <div className="surface-card rounded-2xl px-6 py-12 text-center">
+        <div className="rounded-2xl border border-[#E5E5E5] bg-gradient-to-br from-[#FFF5EB] via-[#FDF9F3] to-[#F4F7F7] px-6 py-12 text-center">
           {!isConnected ? (
             <>
-              <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-200 bg-[#F8FAFC] text-indigo-600">
+              <span className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#E5E5E5] bg-white text-[#F59E0B]">
                 <Database className="h-5 w-5" strokeWidth={1.75} />
               </span>
-              <h2 className="mt-4 text-[17px] font-semibold tracking-tight text-[#0F172A]">
-                Connect a PostgreSQL Database
-              </h2>
-              <p className="mx-auto mt-2 max-w-md text-[15px] leading-[1.6] text-slate-600">
+              <h2 className="type-card-title mt-4">Connect a PostgreSQL Database</h2>
+              <p className="mx-auto mt-2 max-w-md text-[15px] leading-[1.6] text-[#646567]">
                 Attach your PostgreSQL or Supabase URI to inspect live schemas and run
                 AST-guarded natural-language queries.
               </p>
               <button
                 type="button"
                 onClick={openConnectModal}
-                className="btn-obsidian btn-shimmer mt-5 inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-[14px] font-semibold"
+                className="btn-prisma-primary mt-5 inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-[14px] shadow-[0_8px_22px_-6px_rgba(245,158,11,0.32),0_2px_6px_rgba(0,0,0,0.14)]"
               >
                 <Database className="h-4 w-4" strokeWidth={1.75} />
-                <span>Connect PostgreSQL Database</span>
+                <span>Connect Database</span>
               </button>
             </>
           ) : (
             <>
-              <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-200 bg-[#F8FAFC] text-indigo-600">
+              <span className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#E5E5E5] bg-white text-[#00BBCB]">
                 <Sparkles className="h-5 w-5" strokeWidth={1.75} />
               </span>
-              <h2 className="mt-4 text-[17px] font-semibold tracking-tight text-[#0F172A]">
-                Ready for Natural-Language SQL
-              </h2>
-              <p className="mx-auto mt-2 max-w-md text-[15px] leading-[1.6] text-slate-600">
+              <h2 className="type-card-title mt-4">Ready for Natural-Language SQL</h2>
+              <p className="mx-auto mt-2 max-w-md text-[15px] leading-[1.6] text-[#646567]">
                 Select a starter prompt above or click any table or column in the Schema
                 Inspector. All generated SQL passes SQLGlot AST risk scoring before execution.
               </p>

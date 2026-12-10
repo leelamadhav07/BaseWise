@@ -5,6 +5,7 @@ import { SqlCodeViewer } from "./SqlCodeViewer";
 
 interface HistoryDetailDrawerProps {
   entry: HistoryEntryDetail | null;
+  isConnected: boolean;
   isLoading: boolean;
   isBusy: boolean;
   onClose: () => void;
@@ -15,6 +16,7 @@ interface HistoryDetailDrawerProps {
 
 export function HistoryDetailDrawer({
   entry,
+  isConnected,
   isLoading,
   isBusy,
   onClose,
@@ -33,10 +35,10 @@ export function HistoryDetailDrawer({
       aria-modal="true"
       aria-label="History entry details"
     >
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-slate-200 bg-[#F8FAFC] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4">
+      <div className="flex h-full w-full max-w-2xl flex-col border-l border-[#E5E5E5] bg-[#FFFBF7] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[#E5E5E5] bg-white px-5 py-4">
           <div>
-            <h2 className="text-[15px] font-semibold text-[#0F172A]">
+            <h2 className="font-display text-[16px] font-medium text-[#151515]">
               {entry ? `Query #${entry.id}` : "Loading Entry..."}
             </h2>
             {entry && (
@@ -118,7 +120,7 @@ export function HistoryDetailDrawer({
                     type="button"
                     onClick={() => onExport(entry.id, "csv")}
                     disabled={isBusy}
-                    className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-[13px] font-semibold"
+                    className="btn-prisma-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px]"
                   >
                     <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
                     <span>Export CSV</span>
@@ -127,7 +129,7 @@ export function HistoryDetailDrawer({
                     type="button"
                     onClick={() => onExport(entry.id, "json")}
                     disabled={isBusy}
-                    className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-[13px] font-semibold"
+                    className="btn-prisma-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px]"
                   >
                     <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
                     <span>Export JSON</span>
@@ -138,8 +140,13 @@ export function HistoryDetailDrawer({
               <button
                 type="button"
                 onClick={() => onRerun(entry.id)}
-                disabled={isBusy}
-                className="btn-obsidian btn-shimmer inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-semibold"
+                disabled={!isConnected || isBusy}
+                title={
+                  isConnected
+                    ? "Re-run in Workspace"
+                    : "Connect a database first to execute or re-run queries."
+                }
+                className="btn-prisma-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.3)]"
               >
                 {isBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />

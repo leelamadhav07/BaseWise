@@ -65,14 +65,14 @@ export function SchemaExplorer({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-white">
-      <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-3">
+    <div className="flex min-h-0 flex-1 flex-col bg-[#FFFBF7]">
+      <div className="flex items-center justify-between border-b border-[#E5E5E5] px-4 py-3">
         <div>
-          <span className="text-[12px] font-semibold tracking-wider text-slate-500 uppercase">
+          <span className="font-mono text-[11px] font-medium tracking-wider text-[#646567] uppercase">
             Schema Inspector
           </span>
           {isConnected && schema && (
-            <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600 tabular-nums">
+            <span className="ml-2 rounded border border-[#E5E5E5] bg-white px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#151515] tabular-nums">
               {Object.keys(schema.tables).length}
             </span>
           )}
@@ -84,19 +84,19 @@ export function SchemaExplorer({
           disabled={!isConnected || isLoading || isRefreshing}
           title={isConnected ? "Refresh schema cache" : "Connect a database first"}
           aria-label="Refresh schema"
-          className="btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600"
+          className="btn-prisma-secondary inline-flex h-7 w-7 items-center justify-center"
         >
           <RefreshCw
-            className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-indigo-600" : ""}`}
+            className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-[#00BBCB]" : ""}`}
             strokeWidth={1.75}
           />
         </button>
       </div>
 
-      <div className="border-b border-slate-200/80 p-3">
+      <div className="border-b border-[#E5E5E5] p-3">
         <div className="relative">
           <Search
-            className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+            className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#646567]"
             strokeWidth={1.75}
           />
           <input
@@ -104,30 +104,30 @@ export function SchemaExplorer({
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Filter tables or columns..."
-            className="h-9 w-full rounded-xl border border-slate-200 bg-[#F8FAFC] pr-3 pl-8.5 text-[13px] text-[#0F172A] placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            className="h-9 w-full rounded-lg border border-[#DBDBDB] bg-white pr-3 pl-8.5 text-[13px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#00BBCB] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/25"
           />
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto bg-[#F8FAFC]/70 p-2.5">
+      <div className="min-h-0 flex-1 overflow-y-auto bg-[#FFFBF7] p-2.5">
         {isLoading ? (
           <div className="flex items-center gap-2 px-2.5 py-4 text-[13px] text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin text-indigo-600" strokeWidth={1.75} />
             <span>Introspecting tables...</span>
           </div>
         ) : !isConnected && !schema ? (
-          <div className="surface-card rounded-xl p-3.5 text-[13px] text-slate-600">
-            <div className="flex items-center gap-2 font-semibold text-[#0F172A]">
-              <Database className="h-4 w-4 text-slate-400" strokeWidth={1.75} />
+          <div className="rounded-xl border border-[#E5E5E5] bg-gradient-to-br from-[#FFF5EB] via-[#FDF9F3] to-white p-3.5 text-[13px] text-[#3A3B3C]">
+            <div className="flex items-center gap-2 font-display text-[14px] font-medium text-[#151515]">
+              <Database className="h-4 w-4 text-[#F59E0B]" strokeWidth={1.75} />
               <span>No active database</span>
             </div>
-            <p className="mt-1.5 text-[12px] leading-relaxed text-slate-500">
+            <p className="mt-1.5 text-[12px] leading-relaxed text-[#646567]">
               {error || "Connect a PostgreSQL or Supabase database to browse tables and columns."}
             </p>
             <button
               type="button"
               onClick={onOpenConnectModal}
-              className="btn-obsidian mt-3 w-full rounded-lg px-3 py-1.5 text-[12px] font-semibold"
+              className="btn-prisma-primary mt-3 w-full rounded-full px-3 py-1.5 text-[12px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.3)]"
             >
               Connect Database
             </button>
@@ -155,14 +155,14 @@ export function SchemaExplorer({
                   <div
                     className={`group flex items-center rounded-lg transition-colors ${
                       tableFlashed
-                        ? "bg-indigo-50 ring-1 ring-indigo-200"
-                        : "hover:bg-white hover:shadow-2xs"
+                        ? "bg-[#F4F7F7] ring-1 ring-[#00BBCB]/50"
+                        : "hover:bg-white"
                     }`}
                   >
                     <button
                       type="button"
                       onClick={() => toggleTable(tableName)}
-                      className="flex items-center py-1.5 pr-1 pl-1.5 text-slate-400 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+                      className="flex items-center py-1.5 pr-1 pl-1.5 text-[#646567] hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                       aria-label={isExpanded ? `Collapse ${tableName}` : `Expand ${tableName}`}
                     >
                       {isExpanded ? (
@@ -176,24 +176,18 @@ export function SchemaExplorer({
                       type="button"
                       onClick={() => handleSelectIdentifier(tableName)}
                       title={`Insert "${tableName}" into prompt`}
-                      className="flex min-w-0 flex-1 items-center justify-between py-1.5 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+                      className="flex min-w-0 flex-1 items-center justify-between py-1.5 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
                         <Table2
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            tableFlashed ? "text-indigo-600" : "text-indigo-500"
-                          }`}
+                          className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]"
                           strokeWidth={1.75}
                         />
-                        <span
-                          className={`truncate font-mono text-[12px] font-semibold ${
-                            tableFlashed ? "text-indigo-700" : "text-[#0F172A]"
-                          }`}
-                        >
+                        <span className="truncate font-mono text-[12px] font-medium text-[#151515]">
                           {tableName}
                         </span>
                       </span>
-                      <span className="ml-2 shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-500 tabular-nums">
+                      <span className="ml-2 shrink-0 rounded border border-[#F0F0F0] bg-[#F5F5F5] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#646567] tabular-nums">
                         {info.columns.length}
                       </span>
                     </button>

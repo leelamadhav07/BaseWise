@@ -341,7 +341,14 @@ class QueryService:
             owner_id = entry.get("user_id")
             if owner_id is not None and owner_id != user_id:
                 raise LookupError("Confirmation token not found.")
-            self._pending_confirmations.pop(confirmation_token, None)
+
+        # Enforce active user database connection before consuming the confirmation token
+        database = resolve_user_database(get_database, user_id)
+
+        with self._lock:
+            entry = self._pending_confirmations.pop(confirmation_token, None)
+            if entry is None:
+                raise ValueError("Invalid, expired, or already used confirmation token.")
 
         if now > entry["expires_at"]:
             raise ValueError("Confirmation token has expired.")
@@ -354,8 +361,6 @@ class QueryService:
         retries_used = int(entry.get("retries_used", 0))
         llm_provider = entry.get("llm_provider")
         llm_model = entry.get("llm_model")
-
-        database = resolve_user_database(get_database, user_id)
         try:
             if is_mutation:
                 result = self.sql_execution_service.execute(
@@ -403,6 +408,7 @@ class QueryService:
         entry = self.history_service.get_entry(entry_id, user_id=user_id)
         if entry is None:
             raise LookupError(f"History entry {entry_id} not found.")
+        resolve_user_database(get_database, user_id)
         return self.process_question(entry["question"], user_id=user_id)
 
     def _record_history_safe(

@@ -78,11 +78,11 @@ export function ConnectDatabaseModal({
       aria-modal="true"
       aria-labelledby="connect-db-title"
     >
-      <div className="surface-elevated w-full max-w-lg overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+      <div className="surface-hairline w-full max-w-lg overflow-hidden rounded-xl shadow-xs">
+        <div className="flex items-center justify-between border-b border-[#E5E5E5] px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <Database className="h-4 w-4 text-indigo-600" strokeWidth={1.75} />
-            <h2 id="connect-db-title" className="text-[15px] font-semibold text-[#0F172A]">
+            <Database className="h-4 w-4 text-[#00BBCB]" strokeWidth={1.75} />
+            <h2 id="connect-db-title" className="font-display text-[16px] font-medium text-[#151515]">
               PostgreSQL / Supabase Connection
             </h2>
           </div>
@@ -114,7 +114,7 @@ export function ConnectDatabaseModal({
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="postgresql://postgres:••••••@host:6543/postgres"
-                className="h-11 w-full rounded-xl border border-slate-200 bg-white pr-10 pl-3.5 font-mono text-[13px] text-[#0F172A] placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                className="h-11 w-full rounded-lg border border-[#DBDBDB] bg-white pr-10 pl-3.5 font-mono text-[13px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#00BBCB] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/25"
               />
               <button
                 type="button"
@@ -161,14 +161,14 @@ export function ConnectDatabaseModal({
                 type="button"
                 onClick={resetAndClose}
                 disabled={isSubmitting}
-                className="btn-secondary rounded-full px-4 py-2 text-[13px] font-semibold"
+                className="btn-prisma-secondary px-4 py-2 text-[13px]"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="btn-obsidian btn-shimmer inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-[13px] font-semibold"
+                className="btn-prisma-primary inline-flex items-center gap-1.5 px-5 py-2 text-[13px]"
               >
                 {isSubmitting ? (
                   <>

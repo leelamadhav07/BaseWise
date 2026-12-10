@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useOutletContext } from "react-router-dom";
 import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Database,
   Download,
   Eye,
   Loader2,
@@ -11,6 +12,7 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
+import type { WorkbenchOutletContext } from "../components/WorkbenchLayout";
 import { ApiError } from "../api/client";
 import {
   deleteHistoryEntry,
@@ -45,6 +47,7 @@ function statusBadgeClasses(status: string): string {
 
 export function HistoryPage() {
   const navigate = useNavigate();
+  const { isConnected, openConnectModal } = useOutletContext<WorkbenchOutletContext>();
 
   const [items, setItems] = useState<HistoryEntrySummary[]>([]);
   const [total, setTotal] = useState(0);
@@ -108,6 +111,10 @@ export function HistoryPage() {
   };
 
   const handleRerun = async (entryId: number) => {
+    if (!isConnected) {
+      setError("Connect a database first to execute or re-run queries.");
+      return;
+    }
     setActionBusy(true);
     setError(null);
     try {
@@ -153,12 +160,12 @@ export function HistoryPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="type-workbench-title text-[#0F172A]">Query History</h1>
-          <p className="mt-1 text-[15px] leading-[1.6] text-slate-600">
+          <h1 className="type-workbench-title">Query History</h1>
+          <p className="mt-1 text-[15px] leading-[1.6] text-[#646567]">
             Per-user persisted execution log with safe re-runs and sanitized CSV/JSON exports.
           </p>
         </div>
-        <span className="rounded-full border border-slate-200 bg-white px-3 py-1 font-mono text-[12px] font-medium text-slate-600 tabular-nums">
+        <span className="rounded-full border border-[#F3E2CE] bg-[#FFF7ED] px-3 py-1 font-mono text-[12px] font-medium text-[#151515] tabular-nums">
           {total} {total === 1 ? "entry" : "entries"}
         </span>
       </div>
@@ -166,11 +173,11 @@ export function HistoryPage() {
       {/* Filters */}
       <form
         onSubmit={handleSearchSubmit}
-        className="surface-card flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center"
+        className="flex flex-col gap-3 rounded-2xl border border-[#E5E5E5] bg-white p-3.5 shadow-[0_6px_24px_-12px_rgba(245,158,11,0.16)] sm:flex-row sm:items-center"
       >
         <div className="relative flex-1">
           <Search
-            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#646567]"
             strokeWidth={1.75}
           />
           <input
@@ -178,7 +185,7 @@ export function HistoryPage() {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search questions, SQL, or answers..."
-            className="h-10 w-full rounded-xl border border-slate-200 bg-white pr-3 pl-10 text-[14px] text-[#0F172A] placeholder:text-slate-400 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/25"
+            className="h-10 w-full rounded-lg border border-[#DBDBDB] bg-white pr-3 pl-10 text-[14px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#F59E0B] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]/20"
           />
         </div>
 
@@ -189,7 +196,7 @@ export function HistoryPage() {
             setStatusFilter(e.target.value);
           }}
           aria-label="Filter by status"
-          className="h-10 rounded-xl border border-slate-200 bg-white px-3.5 text-[14px] font-medium text-slate-700 focus:border-sky-600 focus:outline-none focus:ring-2 focus:ring-sky-600/25"
+          className="h-10 rounded-lg border border-[#DBDBDB] bg-white px-3.5 text-[14px] font-medium text-[#151515] focus:border-[#F59E0B] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]/20"
         >
           <option value="">All statuses</option>
           <option value="executed">executed</option>
@@ -201,34 +208,50 @@ export function HistoryPage() {
 
         <button
           type="submit"
-          className="btn-obsidian btn-shimmer h-10 rounded-xl px-4 text-[14px] font-semibold"
+          className="btn-prisma-primary h-10 rounded-full px-5 text-[14px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.3)]"
         >
           Search
         </button>
       </form>
 
+      {!isConnected && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F3E2CE] bg-gradient-to-r from-[#FFF5EB] via-[#FDF9F3] to-[#F4F7F7] px-4 py-3 text-[14px] text-[#3A3B3C]">
+          <div className="flex items-center gap-2">
+            <Database className="h-4 w-4 shrink-0 text-[#F59E0B]" strokeWidth={1.75} />
+            <span>Connect a database first to execute or re-run queries.</span>
+          </div>
+          <button
+            type="button"
+            onClick={openConnectModal}
+            className="btn-prisma-primary rounded-full px-4 py-1.5 text-[13px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.3)]"
+          >
+            Connect Database
+          </button>
+        </div>
+      )}
+
       {error && (
-        <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-[14px] text-rose-800">
+        <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-[14px] text-rose-800">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" strokeWidth={1.75} />
           <span>{error}</span>
         </div>
       )}
 
       {/* History Table */}
-      <div className="surface-card overflow-hidden rounded-2xl">
+      <div className="surface-hairline overflow-hidden rounded-2xl">
         {isLoading ? (
-          <div className="flex items-center gap-2.5 px-5 py-10 text-[15px] text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin text-sky-600" strokeWidth={1.75} />
+          <div className="flex items-center gap-2.5 px-5 py-10 text-[15px] text-[#646567]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#F59E0B]" strokeWidth={1.75} />
             <span>Loading query history...</span>
           </div>
         ) : items.length === 0 ? (
-          <div className="px-5 py-12 text-center text-[15px] text-slate-500">
+          <div className="px-5 py-12 text-center text-[15px] text-[#646567]">
             No history entries match your current filter.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="min-w-full border-collapse text-left text-[13px]">
-              <thead className="border-b border-slate-200 bg-[#F8FAFC] text-[12px] font-semibold tracking-wider text-slate-500 uppercase">
+              <thead className="border-b border-[#E5E5E5] bg-[#FFFBF7] text-[12px] font-medium tracking-wider text-[#646567] uppercase">
                 <tr>
                   <th className="px-4 py-2.5">Question &amp; SQL</th>
                   <th className="px-3 py-2.5">Status</th>
@@ -245,7 +268,7 @@ export function HistoryPage() {
                       <button
                         type="button"
                         onClick={() => void handleOpenDetail(item.id)}
-                        className="block text-left text-[14px] font-medium text-[#0F172A] hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+                        className="block text-left text-[14px] font-medium text-[#151515] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                       >
                         {item.question}
                       </button>
@@ -288,10 +311,14 @@ export function HistoryPage() {
                         <button
                           type="button"
                           onClick={() => void handleRerun(item.id)}
-                          disabled={actionBusy}
-                          title="Re-run query"
+                          disabled={!isConnected || actionBusy}
+                          title={
+                            isConnected
+                              ? "Re-run query"
+                              : "Connect a database first to execute or re-run queries."
+                          }
                           aria-label={`Re-run query ${item.id}`}
-                          className="rounded-lg p-1.5 text-indigo-600 hover:bg-indigo-50 disabled:opacity-40"
+                          className="rounded-lg p-1.5 text-[#151515] hover:bg-[#F5F5F5] disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <Play className="h-3.5 w-3.5" strokeWidth={1.75} />
                         </button>
@@ -327,7 +354,7 @@ export function HistoryPage() {
         )}
 
         {/* Pagination Controls */}
-        <div className="flex items-center justify-between border-t border-slate-200/80 bg-[#F8FAFC] px-4 py-3 text-[13px] text-slate-600">
+        <div className="flex items-center justify-between border-t border-[#E5E5E5] bg-[#FFFBF7] px-4 py-3 text-[13px] text-[#646567]">
           <span className="font-mono text-[12px] tabular-nums">
             Showing {total === 0 ? 0 : offset + 1}–{Math.min(offset + items.length, total)} of{" "}
             {total}
@@ -337,7 +364,7 @@ export function HistoryPage() {
               type="button"
               onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))}
               disabled={offset === 0 || isLoading}
-              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[13px] font-medium"
+              className="btn-prisma-secondary inline-flex items-center gap-1 px-3 py-1.5 text-[13px]"
             >
               <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>Prev</span>
@@ -346,7 +373,7 @@ export function HistoryPage() {
               type="button"
               onClick={() => setOffset((prev) => prev + PAGE_LIMIT)}
               disabled={!hasMore || isLoading}
-              className="btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[13px] font-medium"
+              className="btn-prisma-secondary inline-flex items-center gap-1 px-3 py-1.5 text-[13px]"
             >
               <span>Next</span>
               <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -357,6 +384,7 @@ export function HistoryPage() {
 
       <HistoryDetailDrawer
         entry={selectedEntry}
+        isConnected={isConnected}
         isLoading={drawerLoading}
         isBusy={actionBusy}
         onClose={() => setSelectedEntry(null)}

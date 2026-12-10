@@ -139,8 +139,8 @@ export function SqlCodeViewer({
   };
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0D1117] shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#161B22] px-4 py-2.5">
+    <div className="overflow-hidden rounded-xl border border-[#2A2D37] bg-[#16181D]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#1D2027] px-4 py-2.5">
         <div className="flex items-center gap-2.5">
           <span className="font-mono text-[12px] font-medium tracking-wide text-slate-300">
             {label}
@@ -165,12 +165,12 @@ export function SqlCodeViewer({
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-[12px] font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50 active:scale-[0.98]"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[12px] font-medium text-slate-200 transition hover:bg-white/[0.12] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/40 active:scale-[0.98]"
         >
           {copied ? (
             <>
-              <Check className="h-3.5 w-3.5 text-emerald-400" strokeWidth={2} />
-              <span className="text-emerald-300">Copied</span>
+              <Check className="h-3.5 w-3.5 text-[#00BBCB]" strokeWidth={2} />
+              <span className="text-[#00BBCB]">Copied</span>
             </>
           ) : (
             <>
@@ -196,7 +196,7 @@ export function SqlCodeViewer({
                     lineTokens.map((part, idx) => {
                       if (part.kind === "keyword") {
                         return (
-                          <span key={idx} className="font-semibold text-indigo-300">
+                          <span key={idx} className="font-semibold text-[#5EEAD4]">
                             {part.text}
                           </span>
                         );

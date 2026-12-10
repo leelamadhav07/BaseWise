@@ -9,7 +9,7 @@ from basewise.database import Database
 
 
 NO_ACTIVE_DATABASE_MESSAGE = (
-    "No active database connected. Connect a PostgreSQL database first."
+    "No active database connected. Connect a PostgreSQL database before running or re-running queries."
 )
 
 _HOST_PORT_RE = re.compile(r"^(\[[^\]]+\]|[A-Za-z0-9._-]+)(?::(\d{1,5}))?$")

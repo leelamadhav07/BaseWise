@@ -209,18 +209,32 @@ def test_per_user_database_isolation_and_logout_cleanup(client, monkeypatch, tmp
     )
     assert logout_resp.status_code == 200
 
-    # User A logs back in -> starts cleanly in Not Connected state
+    # User A logs back in -> starts cleanly in Not Connected state and cannot rerun while disconnected
     login_a2 = client.post(
         "/auth/login",
         json={"email": "alice_db@example.com", "password": "StrongPass1"},
     ).json()
+    headers_a2 = {"Authorization": f"Bearer {login_a2['access_token']}"}
     assert (
         client.get(
             "/database/status",
-            headers={"Authorization": f"Bearer {login_a2['access_token']}"},
+            headers=headers_a2,
         ).json()["connected"]
         is False
     )
+
+    history_svc.record_entry(
+        user_id=login_a2["user"]["id"],
+        question="Show books",
+        sql="SELECT 1",
+        safe=True,
+        status="executed",
+    )
+    entries = client.get("/history/", headers=headers_a2).json()["items"]
+    assert len(entries) == 1
+    rerun_disconnected = client.post(f"/history/{entries[0]['id']}/rerun", headers=headers_a2)
+    assert rerun_disconnected.status_code == 400
+    assert "No active database connected" in rerun_disconnected.json()["detail"]
 
 
 def test_off_topic_prompt_rejected_with_400_and_not_logged(client, monkeypatch, tmp_path):

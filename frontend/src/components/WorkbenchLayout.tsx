@@ -201,18 +201,18 @@ function WorkbenchShell() {
   const initials = getUserInitials(user?.full_name, user?.email);
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F6F7F9] text-[#0F172A]">
-      {/* Frosted Top Studio Navigation Bar */}
-      <header className="sticky top-0 z-40 h-16 border-b border-slate-200/80 bg-white/85 backdrop-blur-xl">
+    <div className="flex min-h-screen flex-col bg-white text-[#3A3B3C]">
+      {/* Compact 56px Studio Top Bar */}
+      <header className="sticky top-0 z-40 h-14 border-b border-[#E5E5E5] bg-white/95 backdrop-blur-md">
         <div className="flex h-full items-center justify-between gap-3 px-4 sm:px-6">
-          {/* Left: Inspector Toggle + Brand + Segmented Pill Switcher */}
+          {/* Left: Inspector Toggle + Brand + Segmented Tabs */}
           <div className="flex min-w-0 items-center gap-3">
             {isWorkspaceRoute && (
               <>
                 <button
                   type="button"
                   onClick={() => setMobileOpen(true)}
-                  className="btn-secondary inline-flex h-9 w-9 items-center justify-center rounded-lg lg:hidden"
+                  className="btn-prisma-secondary inline-flex h-8 w-8 items-center justify-center lg:hidden"
                   aria-label="Open schema inspector"
                 >
                   <Menu className="h-4 w-4" strokeWidth={1.75} />
@@ -220,7 +220,7 @@ function WorkbenchShell() {
                 <button
                   type="button"
                   onClick={() => setInspectorCollapsed((prev) => !prev)}
-                  className="btn-secondary hidden h-9 w-9 items-center justify-center rounded-lg lg:inline-flex"
+                  className="btn-prisma-secondary hidden h-8 w-8 items-center justify-center lg:inline-flex"
                   aria-label={inspectorCollapsed ? "Show schema inspector" : "Hide schema inspector"}
                   title={inspectorCollapsed ? "Show schema inspector" : "Hide schema inspector"}
                 >
@@ -235,27 +235,27 @@ function WorkbenchShell() {
 
             <Link
               to="/"
-              className="inline-flex items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30"
+              className="inline-flex items-center gap-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
             >
-              <BrandMark className="h-7 w-7" />
-              <span className="hidden text-[16px] font-semibold tracking-[-0.02em] text-[#0F172A] sm:inline">
+              <BrandMark className="h-6 w-6" />
+              <span className="font-display hidden text-[16px] font-medium tracking-[-0.015em] text-[#151515] sm:inline">
                 BaseWise
               </span>
             </Link>
 
-            {/* Segmented Pill Switcher */}
+            {/* #F5F5F5 Segmented Tabs */}
             <nav
               aria-label="Studio navigation"
-              className="ml-1 flex items-center gap-1 rounded-full border border-slate-200/90 bg-[#F8FAFC] p-1"
+              className="ml-1 flex items-center gap-1 rounded-lg bg-[#F5F5F5] p-1"
             >
               <NavLink
                 to="/workspace"
                 end
                 className={({ isActive }) =>
-                  `inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 ${
+                  `inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]/30 ${
                     isActive
-                      ? "bg-indigo-600 text-white shadow-xs"
-                      : "text-slate-600 hover:text-[#0F172A]"
+                      ? "border-b-2 border-[#F59E0B] bg-white text-[#151515]"
+                      : "text-[#646567] hover:text-[#151515]"
                   }`
                 }
               >
@@ -266,60 +266,57 @@ function WorkbenchShell() {
               <NavLink
                 to="/history"
                 className={({ isActive }) =>
-                  `inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 ${
+                  `inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]/30 ${
                     isActive
-                      ? "bg-indigo-600 text-white shadow-xs"
-                      : "text-slate-600 hover:text-[#0F172A]"
+                      ? "border-b-2 border-[#F59E0B] bg-white text-[#151515]"
+                      : "text-[#646567] hover:text-[#151515]"
                   }`
                 }
               >
                 <History className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span className="hidden sm:inline">Query History</span>
-                <span className="sm:hidden">History</span>
+                <span>History</span>
               </NavLink>
 
               <Link
                 to="/"
-                className="hidden rounded-full px-3.5 py-1.5 text-[13px] font-medium text-slate-500 hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 md:inline-flex"
+                className="hidden rounded-md px-3 py-1 text-[13px] font-medium text-[#646567] hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 md:inline-flex"
               >
                 Overview
               </Link>
             </nav>
           </div>
 
-          {/* Right: Live DB Connection Pill + Connect/Manage + User Menu */}
+          {/* Right: Live DB Connection Pill + Connect + User Menu */}
           <div className="flex items-center gap-2.5">
             <div
               title={statusMessage}
-              className={`hidden items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] font-medium sm:inline-flex ${
-                isConnected
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border-slate-200 bg-[#F8FAFC] text-slate-600"
-              }`}
+              className="hidden items-center gap-2 rounded-full border border-[#E5E5E5] bg-[#F4F7F7] px-3 py-1 text-[12px] font-medium text-[#151515] sm:inline-flex"
             >
               <span className="relative flex h-2 w-2">
                 {isConnected && (
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00BBCB] opacity-70" />
                 )}
                 <span
                   className={`relative inline-flex h-2 w-2 rounded-full ${
-                    isConnected ? "bg-emerald-500" : "bg-amber-400"
+                    isConnected ? "bg-[#00BBCB]" : "bg-[#DBDBDB]"
                   }`}
                 />
               </span>
-              <span>{isConnected ? "PostgreSQL Connected" : "Not Connected"}</span>
+              <span>{isConnected ? "Postgres Connected" : "Not Connected"}</span>
             </div>
 
             <button
               type="button"
               onClick={() => setConnectModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium ${
-                isConnected ? "btn-secondary" : "btn-obsidian"
+              className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-[13px] ${
+                isConnected
+                  ? "btn-prisma-secondary rounded-full"
+                  : "btn-prisma-primary rounded-full shadow-[0_6px_18px_-6px_rgba(245,158,11,0.35)]"
               }`}
             >
               <Database className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span className="hidden md:inline">
-                {isConnected ? "Manage DB" : "Connect DB"}
+                {isConnected ? "Manage DB" : "Connect Database"}
               </span>
             </button>
 
@@ -330,7 +327,7 @@ function WorkbenchShell() {
                 disabled={disconnecting}
                 title="Disconnect database"
                 aria-label="Disconnect database"
-                className="btn-secondary hidden h-9 w-9 items-center justify-center rounded-full text-rose-600 hover:border-rose-200 hover:bg-rose-50 sm:inline-flex"
+                className="btn-prisma-secondary hidden h-8 w-8 items-center justify-center text-rose-600 hover:border-rose-200 hover:bg-rose-50 sm:inline-flex"
               >
                 <Unplug className="h-3.5 w-3.5" strokeWidth={1.75} />
               </button>
@@ -343,13 +340,13 @@ function WorkbenchShell() {
                 onClick={() => setUserMenuOpen((prev) => !prev)}
                 aria-expanded={userMenuOpen}
                 aria-haspopup="menu"
-                className="btn-secondary inline-flex items-center gap-2 rounded-full py-1 pr-2.5 pl-1"
+                className="btn-prisma-secondary inline-flex items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1"
               >
-                <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[#0F172A] text-[11px] font-semibold text-white">
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#151515] text-[11px] font-medium text-[#F9FAF5]">
                   {initials}
                 </span>
                 <ChevronDown
-                  className={`h-3.5 w-3.5 text-slate-500 transition-transform ${
+                  className={`h-3.5 w-3.5 text-[#646567] transition-transform ${
                     userMenuOpen ? "rotate-180" : ""
                   }`}
                   strokeWidth={1.75}
@@ -359,13 +356,13 @@ function WorkbenchShell() {
               {userMenuOpen && (
                 <div
                   role="menu"
-                  className="surface-elevated absolute right-0 mt-2 w-60 overflow-hidden rounded-2xl p-1.5 animate-fadeIn"
+                  className="surface-hairline absolute right-0 mt-2 w-60 overflow-hidden rounded-xl p-1.5 shadow-xs animate-fadeIn"
                 >
-                  <div className="border-b border-slate-100 px-3 py-2.5">
-                    <div className="truncate text-[13px] font-semibold text-[#0F172A]">
+                  <div className="border-b border-[#F0F0F0] px-3 py-2.5">
+                    <div className="truncate text-[13px] font-semibold text-[#151515]">
                       {user?.full_name}
                     </div>
-                    <div className="truncate text-[12px] text-slate-500">{user?.email}</div>
+                    <div className="truncate text-[12px] text-[#646567]">{user?.email}</div>
                   </div>
 
                   <div className="py-1">
@@ -376,17 +373,17 @@ function WorkbenchShell() {
                         setUserMenuOpen(false);
                         setConnectModalOpen(true);
                       }}
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-slate-700 hover:bg-slate-50 sm:hidden"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-[#3A3B3C] hover:bg-[#F5F5F5] sm:hidden"
                     >
-                      <Database className="h-3.5 w-3.5 text-slate-400" strokeWidth={1.75} />
-                      <span>{isConnected ? "Manage DB" : "Connect DB"}</span>
+                      <Database className="h-3.5 w-3.5 text-[#646567]" strokeWidth={1.75} />
+                      <span>{isConnected ? "Manage DB" : "Connect Database"}</span>
                     </button>
 
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => void handleLogout()}
-                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-rose-600 hover:bg-rose-50"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-rose-600 hover:bg-rose-50"
                     >
                       <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
                       <span>Sign Out</span>
@@ -399,10 +396,10 @@ function WorkbenchShell() {
         </div>
       </header>
 
-      {/* Studio Body: Collapsible Light Schema Inspector + Main Canvas */}
-      <div className="flex min-h-0 flex-1">
+      {/* Studio Body: Collapsible Warm Schema Inspector + Warm Light-Orange Canvas */}
+      <div className="relative flex min-h-0 flex-1 bg-gradient-to-br from-[#FFF9F2] via-white to-[#FDF6F0]/70">
         {isWorkspaceRoute && !inspectorCollapsed && (
-          <aside className="hidden w-72 shrink-0 border-r border-slate-200/80 bg-white lg:sticky lg:top-16 lg:flex lg:h-[calc(100vh-4rem)] lg:flex-col">
+          <aside className="hidden w-[272px] shrink-0 border-r border-[#E5E5E5] bg-[#FFFBF7] lg:sticky lg:top-14 lg:flex lg:h-[calc(100vh-3.5rem)] lg:flex-col">
             <SchemaExplorer
               schema={schema}
               isConnected={isConnected}

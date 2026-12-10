@@ -1,25 +1,18 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
+  ArrowLeftRight,
   ArrowRight,
-  CheckCircle2,
+  Check,
   ChevronDown,
   Cpu,
-  Database,
-  Download,
-  GitBranch,
-  Lock,
-  Menu,
-  MessageSquareCode,
   RotateCcw,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
-  TerminalSquare,
-  X,
 } from "lucide-react";
-import { BrandMark } from "../components/BrandMark";
+import { BranchingArchitectureSection } from "../components/BranchingArchitectureSection";
 import { Footer } from "../components/Footer";
+import { Navbar } from "../components/Navbar";
 import { SqlCodeViewer } from "../components/SqlCodeViewer";
 import { useAuth } from "../context/AuthContext";
 import { useScrollReveal } from "../hooks/useScrollReveal";
@@ -95,7 +88,7 @@ WHERE customer_id = 42
   },
   {
     id: "failover",
-    label: "Auto-Failover (Groq -> Gemini)",
+    label: "Groq → Gemini Auto-Failover",
     question: "Count distinct products ordered during the last quarter",
     providerLabel: "Gemini · gemini-2.5-flash",
     retryBadge: "Self-corrected (1 retry)",
@@ -109,84 +102,6 @@ WHERE o.created_at >= NOW() - INTERVAL '90 days';`,
     note: "Primary Groq rate limit triggered circuit-breaker cooldown; Gemini completed generation and self-corrected column scope.",
     columns: ["count"],
     rows: [[6]],
-  },
-];
-
-const BENTO_CAPABILITIES = [
-  {
-    icon: ShieldCheck,
-    title: "Deterministic AST Safety (SQLGlot)",
-    description:
-      "Every generated query is parsed into an abstract syntax tree, scored 0–100 for structural risk, and blocked if it contains DDL, comments, or multi-statement payloads.",
-    tag: "AST Engine",
-    accent: "from-sky-500/12 via-transparent to-transparent",
-  },
-  {
-    icon: ShieldAlert,
-    title: "Human-in-the-Loop Mutation Gate",
-    description:
-      "Scoped UPDATE and DELETE statements run inside a transactional dry-run rollback first, surfacing estimated_rows_affected before a user-bound confirmation token commits.",
-    tag: "Dry-Run Rollback",
-    accent: "from-amber-500/12 via-transparent to-transparent",
-  },
-  {
-    icon: Cpu,
-    title: "Dual-Engine Resilience (Groq + Gemini)",
-    description:
-      "Automatic circuit-breaker failover switches cleanly from Groq to Google Gemini on rate limits or transient outages, paired with execution-guided SQL self-correction.",
-    tag: "Zero Single Point",
-    accent: "from-emerald-500/12 via-transparent to-transparent",
-  },
-  {
-    icon: Lock,
-    title: "Per-User Isolated Sessions",
-    description:
-      "PostgreSQL connections and schema metadata caches are strictly keyed by authenticated user_id, backed by Argon2id password hashing and rotating refresh tokens.",
-    tag: "Strict Isolation",
-    accent: "from-sky-500/12 via-transparent to-transparent",
-  },
-  {
-    icon: MessageSquareCode,
-    title: "Multi-Turn Conversational Context",
-    description:
-      "Refine filters, sorting, and groupings naturally across your last 3 persisted queries without re-typing schemas or repeating table joins.",
-    tag: "3-Turn Window",
-    accent: "from-indigo-500/12 via-transparent to-transparent",
-  },
-  {
-    icon: Download,
-    title: "OWASP-Hardened CSV & JSON Exports",
-    description:
-      "Download audit-ready query outputs straight from Query History with formula-injection neutralization protecting spreadsheet users from leading =, +, -, or @ payloads.",
-    tag: "Safe Export",
-    accent: "from-slate-500/10 via-transparent to-transparent",
-  },
-];
-
-const ARCHITECTURE_STEPS = [
-  {
-    step: "01",
-    title: "TTL Schema Introspection",
-    detail:
-      "Inspects user-connected PostgreSQL tables, primary keys, and foreign keys into a thread-safe 300s per-user cache.",
-  },
-  {
-    step: "02",
-    title: "Off-Topic Gate & Dual LLM",
-    detail:
-      "Rejects conversational filler before execution; generates SQL via Groq with automatic Gemini failover and self-correction.",
-  },
-  {
-    step: "03",
-    title: "SQLGlot AST Risk Scorer",
-    detail:
-      "Parses AST structure to block DDL, stacked statements, comments, and unscoped mutations before opening a DB cursor.",
-  },
-  {
-    step: "04",
-    title: "Dry-Run / Scoped Execution",
-    detail:
-      "Read queries execute under statement timeouts; mutations dry-run via rollback and commit only on explicit user approval.",
   },
 ];
 
@@ -242,7 +157,6 @@ function RevealBlock({
 
 export function LandingPage() {
   const { isAuthenticated } = useAuth();
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeTabId, setActiveTabId] = useState<ShowcaseTabId>("analytics");
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
 
@@ -250,7 +164,6 @@ export function LandingPage() {
     SHOWCASE_TABS.find((tab) => tab.id === activeTabId) ?? SHOWCASE_TABS[0];
 
   const scrollToSection = (sectionId: string) => {
-    setMobileMenuOpen(false);
     const el = document.getElementById(sectionId);
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -258,526 +171,417 @@ export function LandingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-white text-[#0F172A]">
-      {/* Apple-Style Sticky Frosted-Glass Navigation */}
-      <header className="sticky top-0 z-50 h-16 border-b border-slate-200/70 bg-white/80 backdrop-blur-xl">
-        <div className="mx-auto flex h-full max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
-          <Link
-            to="/"
-            className="inline-flex items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
-          >
-            <BrandMark className="h-7 w-7" />
-            <span className="text-[17px] font-semibold tracking-[-0.02em] text-[#0F172A]">
-              BaseWise
-            </span>
-          </Link>
-
-          <nav
-            className="hidden items-center gap-6 text-[15px] font-medium text-slate-600 md:flex"
-            aria-label="Primary navigation"
-          >
-            {[
-              { id: "capabilities", label: "Capabilities" },
-              { id: "guardrails", label: "Security & Guardrails" },
-              { id: "architecture", label: "Architecture" },
-              { id: "faq", label: "FAQ" },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => scrollToSection(item.id)}
-                className="relative rounded-full px-3 py-1.5 hover:bg-slate-100/80 hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
-
-          <div className="hidden items-center gap-3 md:flex">
-            {isAuthenticated ? (
-              <>
-                <Link
-                  to="/history"
-                  className="rounded-full px-4 py-2 text-[14px] font-medium text-slate-600 hover:bg-slate-100 hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
-                >
-                  History
-                </Link>
-                <Link
-                  to="/workspace"
-                  className="btn-tactile btn-shimmer inline-flex items-center gap-1.5 rounded-full bg-sky-600 px-5 py-2.5 text-[14px] font-medium text-white shadow-sm hover:bg-sky-700"
-                >
-                  <span>Go to Workspace</span>
-                  <ArrowRight className="h-4 w-4" strokeWidth={2} />
-                </Link>
-              </>
-            ) : (
-              <>
-                <Link
-                  to="/login"
-                  className="rounded-full px-4 py-2 text-[14px] font-medium text-slate-700 hover:bg-slate-100 hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
-                >
-                  Sign In
-                </Link>
-                <Link
-                  to="/register"
-                  className="btn-tactile btn-shimmer inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-5 py-2.5 text-[14px] font-medium text-white shadow-sm hover:bg-slate-800"
-                >
-                  <span>Get Started</span>
-                  <ArrowRight className="h-4 w-4" strokeWidth={2} />
-                </Link>
-              </>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="btn-tactile inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-50 md:hidden"
-            aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
-          >
-            {mobileMenuOpen ? (
-              <X className="h-4 w-4" strokeWidth={1.75} />
-            ) : (
-              <Menu className="h-4 w-4" strokeWidth={1.75} />
-            )}
-          </button>
-        </div>
-
-        {/* Mobile Menu */}
-        {mobileMenuOpen && (
-          <div className="border-t border-slate-200/80 bg-white/95 px-4 py-4 backdrop-blur-xl md:hidden">
-            <div className="flex flex-col gap-1.5 text-[15px] font-medium text-slate-700">
-              <button
-                type="button"
-                onClick={() => scrollToSection("capabilities")}
-                className="rounded-lg px-3 py-2.5 text-left hover:bg-slate-100"
-              >
-                Capabilities
-              </button>
-              <button
-                type="button"
-                onClick={() => scrollToSection("guardrails")}
-                className="rounded-lg px-3 py-2.5 text-left hover:bg-slate-100"
-              >
-                Security &amp; Guardrails
-              </button>
-              <button
-                type="button"
-                onClick={() => scrollToSection("architecture")}
-                className="rounded-lg px-3 py-2.5 text-left hover:bg-slate-100"
-              >
-                Architecture
-              </button>
-              <button
-                type="button"
-                onClick={() => scrollToSection("faq")}
-                className="rounded-lg px-3 py-2.5 text-left hover:bg-slate-100"
-              >
-                FAQ
-              </button>
-              <div className="mt-3 flex items-center gap-2.5 border-t border-slate-200 pt-3">
-                {isAuthenticated ? (
-                  <Link
-                    to="/workspace"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="btn-tactile btn-shimmer inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-sky-600 px-5 py-2.5 text-[14px] font-medium text-white"
-                  >
-                    <span>Go to Workspace</span>
-                    <ArrowRight className="h-4 w-4" strokeWidth={2} />
-                  </Link>
-                ) : (
-                  <>
-                    <Link
-                      to="/login"
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="inline-flex flex-1 items-center justify-center rounded-full border border-slate-200 px-4 py-2.5 text-[14px] font-medium text-slate-700"
-                    >
-                      Sign In
-                    </Link>
-                    <Link
-                      to="/register"
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="btn-tactile btn-shimmer inline-flex flex-1 items-center justify-center rounded-full bg-slate-900 px-4 py-2.5 text-[14px] font-medium text-white"
-                    >
-                      Get Started
-                    </Link>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-      </header>
+    <div className="min-h-screen bg-white text-[#3A3B3C]">
+      {/* Floating Centered Pill Navbar */}
+      <Navbar onSectionClick={scrollToSection} />
 
       <main>
-        {/* Hero Section */}
-        <section className="hero-radial border-b border-slate-200/80 py-20 sm:py-24">
-          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-            <div className="mx-auto max-w-3xl text-center">
-              <div className="inline-flex items-center gap-2 rounded-full border border-sky-200/80 bg-sky-50/90 px-4 py-1.5 text-[13px] font-medium text-sky-800">
-                <Database className="h-3.5 w-3.5 text-sky-600" strokeWidth={1.75} />
-                <span>PostgreSQL &amp; Supabase Natural-Language Workbench</span>
-              </div>
+        {/* Prisma-Style Editorial Hero with Subtle Pastel Prism Washes */}
+        <section className="relative overflow-hidden border-b border-[#E5E5E5] bg-white pt-16 pb-20">
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 h-[520px]"
+            style={{
+              background:
+                "radial-gradient(circle at 26% 24%, rgba(0, 187, 203, 0.08), transparent 42%), radial-gradient(circle at 55% 18%, rgba(245, 158, 11, 0.08), transparent 42%), radial-gradient(circle at 76% 28%, rgba(251, 113, 133, 0.08), transparent 42%)",
+            }}
+            aria-hidden="true"
+          />
 
-              <h1 className="type-display-hero mt-6 text-[#0F172A]">
-                Natural-language SQL, engineered with deterministic guardrails.
+          <div className="relative mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+            <div className="mx-auto max-w-3xl text-center">
+              <h1 className="type-display-hero">
+                Natural-language SQL, from prompt to production
               </h1>
 
-              <p className="mx-auto mt-6 max-w-2xl text-[16px] leading-[1.6] text-slate-600 sm:text-[18px]">
-                Translate plain-English questions into schema-accurate PostgreSQL queries with
-                SQLGlot AST risk scoring, transactional dry-run mutation approvals, and
-                automatic Groq-to-Gemini failover.
+              <p className="mx-auto mt-6 max-w-2xl text-[18px] leading-[1.6] text-[#646567]">
+                Give your team a schema-aware PostgreSQL workbench with SQLGlot AST risk
+                scoring, transactional dry-run approvals, and automatic Groq-to-Gemini failover.
               </p>
 
-              <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
+              {/* 3 Horizontal Colored Checkmark Highlights */}
+              <div className="mt-7 flex flex-wrap items-center justify-center gap-x-7 gap-y-2.5 text-[14px] font-medium text-[#3A3B3C]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Check className="h-4 w-4 text-[#00BBCB]" strokeWidth={2.25} />
+                  <span>AST-validated queries</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Check className="h-4 w-4 text-[#F59E0B]" strokeWidth={2.25} />
+                  <span>Transactional dry-run gates</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Check className="h-4 w-4 text-[#FB7185]" strokeWidth={2.25} />
+                  <span>Groq → Gemini failover</span>
+                </span>
+              </div>
+
+              {/* Pill CTAs */}
+              <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
                 <Link
                   to={isAuthenticated ? "/workspace" : "/register"}
-                  className="btn-tactile btn-shimmer inline-flex items-center gap-2 rounded-full bg-sky-600 px-6 py-3 text-[15px] font-medium text-white shadow-sm hover:bg-sky-700"
+                  className="inline-flex items-center rounded-full bg-[#151515] px-7 py-3 text-[15px] font-medium text-[#F9FAF5] shadow-[0_8px_22px_-6px_rgba(245,158,11,0.35),0_2px_6px_rgba(0,0,0,0.16)] transition hover:bg-[#2A2B2D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
                 >
-                  <TerminalSquare className="h-4 w-4" strokeWidth={1.75} />
-                  <span>Launch Workbench</span>
+                  Launch Workbench
                 </Link>
 
                 <button
                   type="button"
                   onClick={() => scrollToSection("architecture")}
-                  className="btn-tactile inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-6 py-3 text-[15px] font-medium text-slate-700 shadow-xs hover:border-slate-300 hover:bg-slate-50"
+                  className="inline-flex items-center rounded-full border border-[#DBDBDB] bg-white px-7 py-3 text-[15px] font-medium text-[#151515] transition hover:border-[#F59E0B]/60 hover:bg-[#F5F5F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
                 >
-                  <span>Explore Architecture</span>
-                  <ArrowRight className="h-4 w-4 text-slate-400" strokeWidth={1.75} />
+                  Explore Architecture
                 </button>
               </div>
             </div>
 
-            {/* Interactive Live Product Preview Frame */}
-            <RevealBlock className="mx-auto mt-14 max-w-5xl">
-              <div className="surface-elevated overflow-hidden rounded-2xl transition-transform duration-300 hover:-translate-y-0.5">
-                {/* Browser / Workbench Chrome */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-[#F8FAFC] px-5 py-3.5">
-                  <div className="flex items-center gap-2">
-                    <span className="h-2.5 w-2.5 rounded-full bg-slate-300" />
-                    <span className="h-2.5 w-2.5 rounded-full bg-slate-300" />
-                    <span className="h-2.5 w-2.5 rounded-full bg-slate-300" />
-                    <span className="ml-2 font-mono text-[12px] font-medium text-slate-500">
-                      basewise / workspace
+            {/* Interactive Live Workbench Preview Framed in Soft Prism Wash */}
+            <div className="mx-auto mt-14 max-w-5xl">
+              <div className="rounded-2xl border border-[#E5E5E5] bg-gradient-to-br from-[#F4F7F7] via-white to-[#FDF6F0] p-2.5 sm:p-3">
+                <div className="surface-hairline overflow-hidden rounded-xl">
+                  {/* Window Header + Scenario Tabs */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E5E5] bg-[#F5F5F5] px-4 pt-2.5">
+                    <div
+                      className="flex flex-wrap items-center gap-1"
+                      role="tablist"
+                      aria-label="Live workflow preview modes"
+                    >
+                      {SHOWCASE_TABS.map((tab) => {
+                        const active = tab.id === activeTab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => setActiveTabId(tab.id)}
+                            className={`border-b-2 px-3.5 pt-1 pb-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 ${
+                              active
+                                ? "border-[#00BBCB] text-[#151515]"
+                                : "border-transparent text-[#646567] hover:text-[#151515]"
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <span className="pb-2 font-mono text-[12px] text-[#646567]">
+                      console.basewise.app
                     </span>
                   </div>
 
-                  {/* Interactive Scenario Switcher */}
-                  <div
-                    className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/90 bg-white p-1"
-                    role="tablist"
-                    aria-label="Live workflow preview modes"
-                  >
-                    {SHOWCASE_TABS.map((tab) => {
-                      const active = tab.id === activeTab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => setActiveTabId(tab.id)}
-                          className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40 ${
-                            active
-                              ? "bg-[#0F172A] text-white shadow-xs"
-                              : "text-slate-600 hover:bg-slate-100 hover:text-[#0F172A]"
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Showcase Body */}
-                <div className="space-y-4 bg-[#F8FAFC]/70 p-5 sm:p-6">
-                  {/* Prompt + Provider Metadata Row */}
-                  <div className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3.5">
-                    <div className="flex items-center gap-2.5">
-                      <Sparkles className="h-4 w-4 shrink-0 text-[#0284C7]" strokeWidth={1.75} />
-                      <span className="text-[15px] font-medium text-[#0F172A]">
-                        {activeTab.question}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums">
-                      <span className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-0.5 font-medium text-sky-800">
-                        <Cpu className="h-3 w-3" strokeWidth={1.75} />
-                        <span>{activeTab.providerLabel}</span>
-                      </span>
-                      {activeTab.retryBadge && (
-                        <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800">
-                          <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
-                          <span>{activeTab.retryBadge}</span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Generated SQL */}
-                  <SqlCodeViewer
-                    sql={activeTab.sql}
-                    safe={activeTab.safe}
-                    riskScore={activeTab.riskScore}
-                    riskLevel={activeTab.riskLevel}
-                    label="AST-Inspected PostgreSQL"
-                  />
-
-                  {/* Result or Dry-Run Gate Preview */}
-                  {activeTab.dryRunMeta ? (
-                    <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-[14px] font-semibold text-[#0F172A]">
-                          <ShieldAlert className="h-4 w-4 text-amber-600" strokeWidth={1.75} />
-                          <span>Mutation Approval Required (Dry-Run Rolled Back)</span>
-                        </div>
-                        <span className="rounded-md border border-slate-300 bg-white px-2.5 py-0.5 font-mono text-[12px] font-medium text-slate-800 tabular-nums">
-                          Est. {activeTab.dryRunMeta.estimatedRows} rows affected
+                  {/* Window Body */}
+                  <div className="space-y-4 bg-white p-5 sm:p-6">
+                    {/* Prompt + Telemetry */}
+                    <div className="surface-soft flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-3">
+                      <div className="flex items-center gap-2.5">
+                        <Sparkles className="h-4 w-4 shrink-0 text-[#00BBCB]" strokeWidth={1.75} />
+                        <span className="text-[15px] font-medium text-[#151515]">
+                          {activeTab.question}
                         </span>
                       </div>
-                      <ul className="mt-2.5 list-disc space-y-1 pl-6 text-[14px] text-slate-700">
-                        {activeTab.dryRunMeta.reasons.map((reason) => (
-                          <li key={reason}>{reason}</li>
-                        ))}
-                      </ul>
-                      <p className="mt-2.5 text-[13px] text-slate-600">{activeTab.note}</p>
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums">
+                        <span className="inline-flex items-center gap-1.5 rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 font-medium text-[#3A3B3C]">
+                          <Cpu className="h-3 w-3 text-[#00BBCB]" strokeWidth={1.75} />
+                          <span>{activeTab.providerLabel}</span>
+                        </span>
+                        {activeTab.retryBadge && (
+                          <span className="inline-flex items-center gap-1.5 rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 font-medium text-[#151515]">
+                            <RotateCcw className="h-3 w-3 text-[#F59E0B]" strokeWidth={1.75} />
+                            <span>{activeTab.retryBadge}</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  ) : (
-                    activeTab.columns &&
-                    activeTab.rows && (
-                      <div className="surface-card overflow-hidden rounded-xl">
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/80 px-4 py-2.5 text-[13px] text-slate-600">
-                          <span className="font-medium text-slate-700">{activeTab.note}</span>
-                          <span className="rounded-md border border-slate-200 bg-white px-2.5 py-0.5 font-mono text-[12px] tabular-nums">
-                            {activeTab.rows.length}{" "}
-                            {activeTab.rows.length === 1 ? "row" : "rows"}
+
+                    {/* Generated SQL */}
+                    <SqlCodeViewer
+                      sql={activeTab.sql}
+                      safe={activeTab.safe}
+                      riskScore={activeTab.riskScore}
+                      riskLevel={activeTab.riskLevel}
+                      label="AST-Inspected PostgreSQL"
+                    />
+
+                    {/* Result or Dry-Run Preview */}
+                    {activeTab.dryRunMeta ? (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50/70 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-[14px] font-semibold text-[#151515]">
+                            <ShieldAlert className="h-4 w-4 text-amber-600" strokeWidth={1.75} />
+                            <span>Mutation Approval Required (Dry-Run Rolled Back)</span>
+                          </div>
+                          <span className="rounded border border-[#DBDBDB] bg-white px-2.5 py-0.5 font-mono text-[12px] font-medium text-[#151515] tabular-nums">
+                            Est. {activeTab.dryRunMeta.estimatedRows} rows affected
                           </span>
                         </div>
-                        <div className="overflow-x-auto">
-                          <table
-                            className={`${
-                              activeTab.columns.length <= 2 ? "min-w-[260px]" : "min-w-full"
-                            } border-collapse text-left text-[13px]`}
-                          >
-                            <thead className="border-b border-slate-200 bg-slate-100/80">
-                              <tr>
-                                <th className="w-10 border-r border-slate-200 px-3 py-2 text-right font-mono text-[12px] font-medium text-slate-400">
-                                  #
-                                </th>
-                                {activeTab.columns.map((col, idx) => {
-                                  const isMultiNum =
-                                    activeTab.columns &&
-                                    activeTab.columns.length > 1 &&
-                                    idx > 0;
-                                  return (
-                                    <th
-                                      key={col}
-                                      className={`border-r border-slate-200 px-3.5 py-2 font-mono text-[12px] font-semibold text-slate-700 last:border-r-0 ${
-                                        isMultiNum ? "text-right" : "text-left"
-                                      }`}
-                                    >
-                                      {col}
-                                    </th>
-                                  );
-                                })}
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-200">
-                              {activeTab.rows.map((row, rowIdx) => (
-                                <tr key={rowIdx} className="hover:bg-slate-50/90">
-                                  <td className="border-r border-slate-200 bg-slate-50/40 px-3 py-2.5 text-right font-mono text-[12px] text-slate-400 tabular-nums">
-                                    {rowIdx + 1}
-                                  </td>
-                                  {row.map((cell, cellIdx) => {
+                        <ul className="mt-2.5 list-disc space-y-1 pl-6 text-[14px] text-[#3A3B3C]">
+                          {activeTab.dryRunMeta.reasons.map((reason) => (
+                            <li key={reason}>{reason}</li>
+                          ))}
+                        </ul>
+                        <p className="mt-2.5 text-[13px] text-[#646567]">{activeTab.note}</p>
+                      </div>
+                    ) : (
+                      activeTab.columns &&
+                      activeTab.rows && (
+                        <div className="surface-hairline overflow-hidden rounded-lg">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E5E5] bg-[#FBFBFB] px-4 py-2.5 text-[13px] text-[#646567]">
+                            <span>{activeTab.note}</span>
+                            <span className="rounded border border-[#E5E5E5] bg-white px-2 py-0.5 font-mono text-[12px] text-[#151515] tabular-nums">
+                              {activeTab.rows.length}{" "}
+                              {activeTab.rows.length === 1 ? "row" : "rows"}
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table
+                              className={`${
+                                activeTab.columns.length <= 2 ? "min-w-[260px]" : "min-w-full"
+                              } border-collapse text-left text-[13px]`}
+                            >
+                              <thead className="border-b border-[#E5E5E5] bg-[#FBFBFB]">
+                                <tr>
+                                  <th className="w-10 border-r border-[#F0F0F0] px-3 py-2 text-right font-mono text-[12px] font-medium text-[#646567]">
+                                    #
+                                  </th>
+                                  {activeTab.columns.map((col, idx) => {
                                     const isMultiNum =
                                       activeTab.columns &&
                                       activeTab.columns.length > 1 &&
-                                      cellIdx > 0;
+                                      idx > 0;
                                     return (
-                                      <td
-                                        key={cellIdx}
-                                        className={`border-r border-slate-200 px-3.5 py-2.5 font-mono text-[13px] text-slate-800 tabular-nums last:border-r-0 ${
+                                      <th
+                                        key={col}
+                                        className={`border-r border-[#F0F0F0] px-3.5 py-2 font-mono text-[12px] font-medium text-[#151515] last:border-r-0 ${
                                           isMultiNum ? "text-right" : "text-left"
                                         }`}
                                       >
-                                        {cell}
-                                      </td>
+                                        {col}
+                                      </th>
                                     );
                                   })}
                                 </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                              </thead>
+                              <tbody className="divide-y divide-[#F0F0F0] bg-white">
+                                {activeTab.rows.map((row, rowIdx) => (
+                                  <tr key={rowIdx} className="hover:bg-[#FBFBFB]">
+                                    <td className="border-r border-[#F0F0F0] bg-[#FBFBFB] px-3 py-2.5 text-right font-mono text-[12px] text-[#646567] tabular-nums">
+                                      {rowIdx + 1}
+                                    </td>
+                                    {row.map((cell, cellIdx) => {
+                                      const isMultiNum =
+                                        activeTab.columns &&
+                                        activeTab.columns.length > 1 &&
+                                        cellIdx > 0;
+                                      return (
+                                        <td
+                                          key={cellIdx}
+                                          className={`border-r border-[#F0F0F0] px-3.5 py-2.5 font-mono text-[13px] text-[#151515] tabular-nums last:border-r-0 ${
+                                            isMultiNum ? "text-right" : "text-left"
+                                          }`}
+                                        >
+                                          {cell}
+                                        </td>
+                                      );
+                                    })}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
+                      )
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Prisma Alternating Split Cards + Central Contract Connector */}
+        <section
+          id="capabilities"
+          className="scroll-mt-24 border-b border-[#E5E5E5] bg-[#FAFAFA] py-20"
+        >
+          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+            {/* Split Card 1: AST Guardrails */}
+            <RevealBlock>
+              <div className="surface-hairline grid overflow-hidden rounded-2xl lg:grid-cols-2">
+                <div className="flex flex-col justify-center p-8 sm:p-10">
+                  <div className="inline-flex items-center gap-2 text-[13px] font-medium text-[#3A3B3C]">
+                    <span className="h-2 w-2 rounded-full bg-[#00BBCB]" />
+                    <span>Deterministic data layer</span>
+                  </div>
+                  <h2 className="font-display mt-3 text-[28px] leading-[1.2] font-medium tracking-[-0.02em] text-[#151515]">
+                    SQLGlot AST Guard
+                  </h2>
+                  <p className="mt-3 text-[15px] leading-[1.6] text-[#646567]">
+                    Every generated SQL statement is parsed into an abstract syntax tree and
+                    scored 0–100 before touching your database.
+                  </p>
+
+                  <ul className="mt-5 space-y-2 text-[14px] text-[#3A3B3C]">
+                    <li className="flex items-start gap-2">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#646567]" />
+                      <span>Blocks DDL (DROP, ALTER, TRUNCATE), comments, and stacked queries</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#646567]" />
+                      <span>Rejects unscoped or tautological UPDATE / DELETE mutations</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#646567]" />
+                      <span>Multi-turn context across your last 3 user-scoped queries</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#646567]" />
+                      <span>OWASP-sanitized CSV &amp; structured JSON exports from History</span>
+                    </li>
+                  </ul>
+
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection("architecture")}
+                    className="mt-6 inline-flex items-center gap-1.5 text-[14px] font-medium text-[#151515] hover:text-[#646567] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
+                  >
+                    <span>Explore execution flow</span>
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-center bg-gradient-to-br from-[#F4F7F7] via-[#FDF8F2] to-[#FCEFF0] p-6 sm:p-10">
+                  <div className="surface-hairline w-full max-w-md overflow-hidden rounded-xl">
+                    <div className="flex items-center gap-1.5 border-b border-[#F0F0F0] bg-[#FBFBFB] px-4 py-2.5">
+                      <span className="h-2 w-2 rounded-full bg-[#E5E5E5]" />
+                      <span className="h-2 w-2 rounded-full bg-[#E5E5E5]" />
+                      <span className="h-2 w-2 rounded-full bg-[#E5E5E5]" />
+                      <span className="ml-2 font-mono text-[11px] text-[#646567]">
+                        sql_safety_service.py
+                      </span>
+                    </div>
+                    <pre className="p-4 font-mono text-[12px] leading-6 text-[#151515]">
+                      <code>{`assessment = sql_safety.assess_risk(sql)
+# {
+#   "safe": True,
+#   "operation": "SELECT",
+#   "risk_score": 5,
+#   "risk_level": "low",
+#   "requires_confirmation": False
+# }`}</code>
+                    </pre>
+                  </div>
+                </div>
+              </div>
+            </RevealBlock>
+
+            {/* Center Connector Badge (Screenshot 3 style) */}
+            <div className="flex flex-col items-center py-4">
+              <div className="h-6 w-px bg-[#E5E5E5]" />
+              <div className="inline-flex items-center gap-2 rounded-lg border border-[#E5E5E5] bg-white px-3.5 py-1.5 font-mono text-[12px] text-[#151515]">
+                <ArrowLeftRight className="h-3.5 w-3.5 text-[#00BBCB]" strokeWidth={1.75} />
+                <span>contract.sqlglot</span>
+              </div>
+              <span className="mt-1.5 text-[12px] italic text-[#646567]">
+                The shared guardrail across your stack
+              </span>
+              <div className="h-6 w-px bg-[#E5E5E5]" />
+            </div>
+
+            {/* Split Card 2: Per-User Postgres & HITL Dry-Run */}
+            <RevealBlock delayMs={60}>
+              <div className="surface-hairline grid overflow-hidden rounded-2xl lg:grid-cols-2">
+                <div className="order-2 flex items-center justify-center bg-gradient-to-br from-[#F4F7F7] via-[#FBFBFB] to-[#FDF5EA] p-6 sm:p-10 lg:order-1">
+                  <div className="surface-hairline w-full max-w-md overflow-hidden rounded-xl">
+                    <div className="flex items-center justify-between border-b border-[#F0F0F0] bg-[#FBFBFB] px-4 py-2.5 font-mono text-[11px]">
+                      <span className="text-[#646567]">BASEWISE POSTGRES · SESSION POOLER</span>
+                      <span className="inline-flex items-center gap-1.5 text-[#151515]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#00BBCB]" />
+                        LIVE
+                      </span>
+                    </div>
+                    <div className="space-y-3 p-4 font-mono text-[12px]">
+                      <div className="flex items-center justify-between rounded border border-[#F0F0F0] bg-[#FBFBFB] px-3 py-2">
+                        <span className="text-[#646567]">user_id isolation</span>
+                        <span className="font-medium text-[#151515]">enforced</span>
                       </div>
-                    )
-                  )}
+                      <div className="flex items-center justify-between rounded border border-[#F0F0F0] bg-[#FBFBFB] px-3 py-2">
+                        <span className="text-[#646567]">dry_run transaction</span>
+                        <span className="font-medium text-amber-700">ROLLBACK (3 rows)</span>
+                      </div>
+                      <div className="flex items-center justify-between rounded border border-[#F0F0F0] bg-[#FBFBFB] px-3 py-2">
+                        <span className="text-[#646567]">llm failover</span>
+                        <span className="font-medium text-[#151515]">Groq → Gemini</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="order-1 flex flex-col justify-center p-8 sm:p-10 lg:order-2">
+                  <div className="inline-flex items-center gap-2 text-[13px] font-medium text-[#3A3B3C]">
+                    <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
+                    <span>Isolated database runtime</span>
+                  </div>
+                  <h2 className="font-display mt-3 text-[28px] leading-[1.2] font-medium tracking-[-0.02em] text-[#151515]">
+                    Per-User Postgres &amp; Dry-Run Gate
+                  </h2>
+                  <p className="mt-3 text-[15px] leading-[1.6] text-[#646567]">
+                    Each authenticated user maintains an isolated PostgreSQL connection and
+                    300s TTL schema cache—never falling back to shared server credentials.
+                  </p>
+
+                  <ul className="mt-5 space-y-2 text-[14px] text-[#3A3B3C]">
+                    <li className="flex items-start gap-2">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#646567]" />
+                      <span>Strict HTTP 400 gating on /query, /rerun, and /schema when disconnected</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#646567]" />
+                      <span>Transactional dry-run rollback before committing UPDATE or DELETE</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#646567]" />
+                      <span>Automatic connection teardown on sign-out and disconnect</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#646567]" />
+                      <span>Argon2id auth + rotating refresh tokens in WAL-mode SQLite</span>
+                    </li>
+                  </ul>
+
+                  <Link
+                    to={isAuthenticated ? "/workspace" : "/register"}
+                    className="mt-6 inline-flex items-center gap-1.5 text-[14px] font-medium text-[#151515] hover:text-[#646567] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
+                  >
+                    <span>Open SQL Workbench</span>
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </Link>
                 </div>
               </div>
             </RevealBlock>
           </div>
         </section>
 
-        {/* Bento Capability Grid */}
-        <section
-          id="capabilities"
-          className="scroll-mt-20 border-b border-slate-200/80 bg-[#F8FAFC] py-24"
-        >
-          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-            <RevealBlock className="max-w-2xl">
-              <p className="text-[12px] font-semibold tracking-wider text-sky-600 uppercase">
-                Capabilities
-              </p>
-              <h2 className="type-section-heading mt-2 text-[#0F172A]">
-                Built like a database console, powered by resilient AI.
-              </h2>
-              <p className="mt-4 text-[16px] leading-[1.6] text-slate-600">
-                Every layer between your prompt and PostgreSQL is explicit, inspectable, and
-                deterministic—no hidden auto-commits or shared connection state.
-              </p>
-            </RevealBlock>
-
-            <div className="mt-12 grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-              {BENTO_CAPABILITIES.map((cap, idx) => {
-                const Icon = cap.icon;
-                return (
-                  <RevealBlock key={cap.title} delayMs={idx * 55}>
-                    <div className="surface-card card-interactive group relative flex h-full flex-col justify-between overflow-hidden rounded-2xl p-6">
-                      <div
-                        className={`pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b ${cap.accent}`}
-                        aria-hidden="true"
-                      />
-                      <div className="relative">
-                        <div className="flex items-center justify-between">
-                          <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200/80 bg-[#F8FAFC] text-sky-600">
-                            <Icon className="h-5 w-5" strokeWidth={1.75} />
-                          </span>
-                          <span className="rounded-full border border-slate-200/80 bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-[12px] font-medium text-slate-500">
-                            {cap.tag}
-                          </span>
-                        </div>
-                        <h3 className="mt-5 text-[17px] font-semibold tracking-tight text-[#0F172A]">
-                          {cap.title}
-                        </h3>
-                        <p className="mt-2.5 text-[15px] leading-[1.6] text-slate-600">
-                          {cap.description}
-                        </p>
-                      </div>
-                    </div>
-                  </RevealBlock>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Security & Architecture Section */}
-        <section
-          id="guardrails"
-          className="scroll-mt-20 border-b border-slate-200/80 bg-white py-24"
-        >
-          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-            <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:items-start">
-              <RevealBlock className="lg:col-span-5">
-                <p className="text-[12px] font-semibold tracking-wider text-sky-600 uppercase">
-                  Security &amp; Guardrails
-                </p>
-                <h2 className="type-section-heading mt-2 text-[#0F172A]">
-                  Zero blind execution between prompt and Postgres.
-                </h2>
-                <p className="mt-4 text-[16px] leading-[1.6] text-slate-600">
-                  Before any generated SQL touches your PostgreSQL database, BaseWise validates
-                  intent, scores structural risk in SQLGlot, enforces per-user session boundaries,
-                  and pauses write operations for dry-run inspection.
-                </p>
-
-                <ul className="mt-7 space-y-3.5 text-[15px] leading-[1.6] text-slate-700">
-                  <li className="flex items-start gap-2.5">
-                    <CheckCircle2
-                      className="mt-1 h-4 w-4 shrink-0 text-emerald-600"
-                      strokeWidth={2}
-                    />
-                    <span>
-                      Disconnected accounts strictly receive HTTP 400 on query and schema routes.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <CheckCircle2
-                      className="mt-1 h-4 w-4 shrink-0 text-emerald-600"
-                      strokeWidth={2}
-                    />
-                    <span>
-                      DDL, stacked statements, comments, and unscoped DML never leave the AST gate.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <CheckCircle2
-                      className="mt-1 h-4 w-4 shrink-0 text-emerald-600"
-                      strokeWidth={2}
-                    />
-                    <span>
-                      Signing out tears down active database connections and cached schemas
-                      immediately.
-                    </span>
-                  </li>
-                </ul>
-              </RevealBlock>
-
-              <div id="architecture" className="scroll-mt-24 lg:col-span-7">
-                <RevealBlock delayMs={80}>
-                  <div className="surface-card rounded-2xl bg-[#F8FAFC] p-6">
-                    <div className="flex items-center justify-between border-b border-slate-200/80 pb-4">
-                      <div className="flex items-center gap-2">
-                        <GitBranch className="h-4 w-4 text-sky-600" strokeWidth={1.75} />
-                        <span className="text-[12px] font-semibold tracking-wider text-slate-600 uppercase">
-                          Execution Pipeline Architecture
-                        </span>
-                      </div>
-                      <span className="font-mono text-[12px] text-slate-500">
-                        FastAPI · SQLGlot · psycopg
-                      </span>
-                    </div>
-
-                    <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      {ARCHITECTURE_STEPS.map((item) => (
-                        <div
-                          key={item.step}
-                          className="surface-card card-interactive rounded-xl p-4"
-                        >
-                          <div className="font-mono text-[12px] font-semibold text-sky-600">
-                            STAGE {item.step}
-                          </div>
-                          <h3 className="mt-1.5 text-[15px] font-semibold text-[#0F172A]">
-                            {item.title}
-                          </h3>
-                          <p className="mt-1.5 text-[14px] leading-[1.6] text-slate-600">
-                            {item.detail}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </RevealBlock>
-              </div>
-            </div>
-          </div>
-        </section>
+        {/* Neon-Inspired Interactive Branching Execution Architecture */}
+        <div id="guardrails" className="scroll-mt-20">
+          <BranchingArchitectureSection />
+        </div>
 
         {/* Interactive FAQ Accordion */}
-        <section id="faq" className="scroll-mt-20 bg-white py-24">
+        <section id="faq" className="scroll-mt-24 bg-white py-20">
           <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
             <RevealBlock className="text-center">
-              <p className="text-[12px] font-semibold tracking-wider text-sky-600 uppercase">
-                Frequently Asked Questions
-              </p>
-              <h2 className="type-section-heading mt-2 text-[#0F172A]">
+              <div className="inline-flex items-center gap-2 text-[14px] font-medium text-[#3A3B3C]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#00BBCB]" />
+                <span>Frequently asked questions</span>
+              </div>
+              <h2 className="type-section-heading mt-2.5">
                 Technical clarity before you connect.
               </h2>
             </RevealBlock>
 
-            <RevealBlock delayMs={60}>
-              <div className="surface-card mt-12 divide-y divide-slate-200/80 overflow-hidden rounded-2xl">
+            <RevealBlock delayMs={50}>
+              <div className="surface-hairline mt-12 divide-y divide-[#E5E5E5] overflow-hidden rounded-xl">
                 {FAQ_ITEMS.map((item, idx) => {
                   const isOpen = openFaqIdx === idx;
                   return (
@@ -786,21 +590,21 @@ export function LandingPage() {
                         type="button"
                         aria-expanded={isOpen}
                         onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
-                        className="flex w-full items-center justify-between gap-4 px-6 py-5 text-left transition hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-600/40"
+                        className="flex w-full items-center justify-between gap-4 px-6 py-5 text-left transition-colors hover:bg-[#FBFBFB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00BBCB]/30"
                       >
-                        <span className="text-[15px] font-semibold text-[#0F172A] sm:text-[16px]">
+                        <span className="font-display text-[16px] font-medium text-[#151515]">
                           {item.question}
                         </span>
                         <ChevronDown
-                          className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 ${
-                            isOpen ? "rotate-180 text-sky-600" : ""
+                          className={`h-4 w-4 shrink-0 text-[#646567] transition-transform duration-200 ${
+                            isOpen ? "rotate-180 text-[#00BBCB]" : ""
                           }`}
                           strokeWidth={2}
                         />
                       </button>
                       <div className="accordion-panel" data-open={isOpen ? "true" : "false"}>
                         <div className="accordion-inner">
-                          <p className="px-6 pb-5 text-[15px] leading-[1.6] text-slate-600">
+                          <p className="px-6 pb-5 text-[15px] leading-[1.6] text-[#3A3B3C]">
                             {item.answer}
                           </p>
                         </div>
@@ -808,6 +612,53 @@ export function LandingPage() {
                     </div>
                   );
                 })}
+              </div>
+            </RevealBlock>
+          </div>
+        </section>
+
+        {/* Bottom Pastel Prism CTA Banner (Screenshot 2) */}
+        <section className="bg-white pb-20">
+          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+            <RevealBlock>
+              <div className="relative overflow-hidden rounded-2xl border border-[#E5E5E5] bg-gradient-to-br from-[#DCEEF1] via-[#FBF9F6] to-[#F7DCE0] px-6 py-16 text-center sm:px-12">
+                <h2 className="type-section-heading mx-auto max-w-xl">
+                  Ready to run natural-language SQL safely?
+                </h2>
+                <p className="mx-auto mt-4 max-w-lg text-[16px] leading-[1.6] text-[#3A3B3C]">
+                  Connect your PostgreSQL or Supabase database in seconds—protected by
+                  SQLGlot AST validation, transactional dry-runs, and per-user isolation.
+                </p>
+
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-x-7 gap-y-2 text-[14px] font-medium text-[#3A3B3C]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Check className="h-4 w-4 text-[#00BBCB]" strokeWidth={2.25} />
+                    <span>Zero blind mutations</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Check className="h-4 w-4 text-[#F59E0B]" strokeWidth={2.25} />
+                    <span>Per-user connection isolation</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Check className="h-4 w-4 text-[#FB7185]" strokeWidth={2.25} />
+                    <span>Groq + Gemini resilience</span>
+                  </span>
+                </div>
+
+                <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
+                  <Link
+                    to={isAuthenticated ? "/workspace" : "/register"}
+                    className="inline-flex items-center rounded-full bg-[#151515] px-7 py-3 text-[15px] font-medium text-[#F9FAF5] shadow-[0_8px_22px_-6px_rgba(245,158,11,0.35),0_2px_6px_rgba(0,0,0,0.16)] transition hover:bg-[#2A2B2D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
+                  >
+                    {isAuthenticated ? "Open Workbench" : "Get started free"}
+                  </Link>
+                  <Link
+                    to="/login"
+                    className="inline-flex items-center rounded-full border border-[#DBDBDB] bg-white/80 px-7 py-3 text-[15px] font-medium text-[#151515] transition hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
+                  >
+                    {isAuthenticated ? "View History" : "Log in"}
+                  </Link>
+                </div>
               </div>
             </RevealBlock>
           </div>

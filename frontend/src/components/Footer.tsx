@@ -26,46 +26,48 @@ export function Footer({ onSectionClick }: FooterProps) {
     <footer
       ref={ref}
       data-visible={isVisible ? "true" : "false"}
-      className="scroll-reveal border-t border-slate-200/80 bg-[#F8FAFC]"
+      className="scroll-reveal border-t border-[#E5E5E5] bg-white"
     >
-      <div className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-6xl px-4 pt-16 pb-8 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
-          {/* Brand Lockup */}
-          <div className="md:col-span-5">
+          {/* Brand Lockup + Guardrail Status */}
+          <div className="md:col-span-4">
             <Link
               to="/"
-              className="inline-flex items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+              className="inline-flex items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
             >
               <BrandMark className="h-7 w-7" />
-              <span className="text-[17px] font-semibold tracking-[-0.02em] text-[#0F172A]">
+              <span className="font-display text-[18px] font-medium tracking-[-0.02em] text-[#151515]">
                 BaseWise
               </span>
             </Link>
-            <p className="mt-3.5 max-w-sm text-[15px] leading-[1.6] text-slate-600">
-              Deterministic, AST-guarded natural-language SQL workbench for PostgreSQL and
-              Supabase—built with transactional dry-run gates, dual-engine LLM failover, and
-              strict per-user session isolation.
+            <div className="mt-4 inline-flex items-center gap-2 text-[13px] font-medium text-[#3A3B3C]">
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00BBCB] opacity-70 motion-reduce:animate-none" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-[#00BBCB]" />
+              </span>
+              <span>All guardrails operational</span>
+            </div>
+            <p className="mt-3 text-[13px] text-[#646567]">
+              © 2026 BaseWise. All rights reserved.
             </p>
           </div>
 
-          {/* Product */}
+          {/* Column 1: Product */}
           <div className="md:col-span-2">
-            <h3 className="text-[12px] font-semibold tracking-wider text-slate-400 uppercase">
-              Product
-            </h3>
-            <ul className="mt-3.5 space-y-2.5 text-[14px] text-slate-600">
+            <ul className="space-y-2.5 text-[14px] text-[#3A3B3C]">
               <li>
                 <Link
                   to="/workspace"
-                  className="rounded hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                  className="rounded hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                 >
-                  Workspace
+                  Workbench
                 </Link>
               </li>
               <li>
                 <Link
                   to="/history"
-                  className="rounded hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                  className="rounded hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                 >
                   Query History
                 </Link>
@@ -74,7 +76,7 @@ export function Footer({ onSectionClick }: FooterProps) {
                 <button
                   type="button"
                   onClick={() => handleAnchorClick("capabilities")}
-                  className="rounded text-left hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                 >
                   Capabilities
                 </button>
@@ -83,7 +85,7 @@ export function Footer({ onSectionClick }: FooterProps) {
                 <button
                   type="button"
                   onClick={() => handleAnchorClick("faq")}
-                  className="rounded text-left hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                 >
                   FAQ
                 </button>
@@ -91,26 +93,23 @@ export function Footer({ onSectionClick }: FooterProps) {
             </ul>
           </div>
 
-          {/* Security & Stack */}
-          <div className="md:col-span-3">
-            <h3 className="text-[12px] font-semibold tracking-wider text-slate-400 uppercase">
-              Security &amp; Stack
-            </h3>
-            <ul className="mt-3.5 space-y-2.5 text-[14px] text-slate-600">
+          {/* Column 2: Security & Guardrails */}
+          <div className="md:col-span-2">
+            <ul className="space-y-2.5 text-[14px] text-[#3A3B3C]">
               <li>
                 <button
                   type="button"
-                  onClick={() => handleAnchorClick("guardrails")}
-                  className="rounded text-left hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                  onClick={() => handleAnchorClick("capabilities")}
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                 >
-                  AST SQL Guard
+                  AST Risk Scoring
                 </button>
               </li>
               <li>
                 <button
                   type="button"
-                  onClick={() => handleAnchorClick("guardrails")}
-                  className="rounded text-left hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                  onClick={() => handleAnchorClick("architecture")}
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                 >
                   HITL Dry-Run
                 </button>
@@ -118,17 +117,59 @@ export function Footer({ onSectionClick }: FooterProps) {
               <li>
                 <button
                   type="button"
-                  onClick={() => handleAnchorClick("architecture")}
-                  className="rounded text-left hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                  onClick={() => handleAnchorClick("capabilities")}
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                 >
-                  Groq + Gemini Failover
+                  User Isolation
                 </button>
               </li>
               <li>
                 <button
                   type="button"
                   onClick={() => handleAnchorClick("faq")}
-                  className="rounded text-left hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
+                >
+                  OWASP Exports
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          {/* Column 3: Architecture */}
+          <div className="md:col-span-2">
+            <ul className="space-y-2.5 text-[14px] text-[#3A3B3C]">
+              <li>
+                <button
+                  type="button"
+                  onClick={() => handleAnchorClick("architecture")}
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
+                >
+                  Branching Flow
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => handleAnchorClick("architecture")}
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
+                >
+                  Groq + Gemini
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => handleAnchorClick("architecture")}
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
+                >
+                  TTL Schema Cache
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => handleAnchorClick("faq")}
+                  className="rounded text-left hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                 >
                   Session Pooler
                 </button>
@@ -136,18 +177,15 @@ export function Footer({ onSectionClick }: FooterProps) {
             </ul>
           </div>
 
-          {/* Account */}
+          {/* Column 4: Account */}
           <div className="md:col-span-2">
-            <h3 className="text-[12px] font-semibold tracking-wider text-slate-400 uppercase">
-              Account
-            </h3>
-            <ul className="mt-3.5 space-y-2.5 text-[14px] text-slate-600">
+            <ul className="space-y-2.5 text-[14px] text-[#3A3B3C]">
               {isAuthenticated ? (
                 <>
                   <li>
                     <Link
                       to="/workspace"
-                      className="rounded font-medium text-[#0284C7] hover:text-[#0369A1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                      className="rounded font-medium text-[#151515] underline decoration-[#00BBCB] decoration-2 underline-offset-4 hover:text-[#3A3B3C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                     >
                       Go to Workspace
                     </Link>
@@ -155,7 +193,7 @@ export function Footer({ onSectionClick }: FooterProps) {
                   <li>
                     <Link
                       to="/history"
-                      className="rounded hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                      className="rounded hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                     >
                       Saved Queries
                     </Link>
@@ -166,15 +204,15 @@ export function Footer({ onSectionClick }: FooterProps) {
                   <li>
                     <Link
                       to="/login"
-                      className="rounded hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                      className="rounded hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                     >
-                      Sign In
+                      Log in
                     </Link>
                   </li>
                   <li>
                     <Link
                       to="/register"
-                      className="rounded hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600/40"
+                      className="rounded hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
                     >
                       Create Account
                     </Link>
@@ -184,13 +222,40 @@ export function Footer({ onSectionClick }: FooterProps) {
             </ul>
           </div>
         </div>
+      </div>
 
-        <div className="mt-12 flex flex-col items-start justify-between gap-3 border-t border-slate-200/80 pt-6 text-[13px] text-slate-500 sm:flex-row sm:items-center">
-          <p>© 2026 BaseWise. Built for guarded PostgreSQL intelligence.</p>
-          <p className="font-mono text-[12px] text-slate-400">
-            SQLGlot AST · FastAPI · PostgreSQL · React
-          </p>
-        </div>
+      {/* Signature Giant Bottom Wordmark with Diagonal Prism Ribbon */}
+      <div className="mx-auto max-w-6xl overflow-hidden px-4 pt-4 sm:px-6 lg:px-8">
+        <svg
+          viewBox="0 0 1200 210"
+          className="block h-auto w-full select-none"
+          aria-hidden="true"
+        >
+          <defs>
+            <mask id="bwWordmarkMask">
+              <rect width="1200" height="210" fill="black" />
+              <text
+                x="10"
+                y="182"
+                fill="white"
+                fontFamily="Sora, Inter, sans-serif"
+                fontSize="210"
+                fontWeight="600"
+                letterSpacing="-8"
+              >
+                BaseWise
+              </text>
+            </mask>
+          </defs>
+
+          <g mask="url(#bwWordmarkMask)">
+            <rect width="1200" height="210" fill="#151515" />
+            {/* Diagonal prism ribbon sweeping across the right letters */}
+            <polygon points="620,165 1200,55 1200,100 620,210" fill="#00BBCB" />
+            <polygon points="620,195 1200,85 1200,130 620,240" fill="#F59E0B" />
+            <polygon points="620,225 1200,115 1200,160 620,270" fill="#FB7185" />
+          </g>
+        </svg>
       </div>
     </footer>
   );
