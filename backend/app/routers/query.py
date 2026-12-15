@@ -2,6 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.core.rate_limit import enforce_daily_llm_quota, rate_limit_user_request
 from app.dependencies.auth import get_current_active_user
 from app.schemas.auth import UserResponse
 from app.schemas.query import ConfirmQueryRequest, QueryRequest, QueryResponse
@@ -27,6 +28,8 @@ def get_query_service() -> QueryService:
 def process_query(
     request: QueryRequest,
     current_user: UserResponse = Depends(get_current_active_user),
+    _rate_limit: None = Depends(rate_limit_user_request),
+    _daily_quota: None = Depends(enforce_daily_llm_quota),
     service: QueryService = Depends(get_query_service),
 ):
     try:
@@ -53,6 +56,7 @@ def process_query(
 def confirm_query(
     request: ConfirmQueryRequest,
     current_user: UserResponse = Depends(get_current_active_user),
+    _rate_limit: None = Depends(rate_limit_user_request),
     service: QueryService = Depends(get_query_service),
 ):
     try:

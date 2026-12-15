@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.core.config import sanitize_log_message
+from app.core.rate_limit import rate_limit_user_request
 from app.dependencies.auth import get_current_active_user
 from app.dependencies.database import (
     connect_user_database,
@@ -28,6 +30,7 @@ router = APIRouter(
 def connect_database(
     request: DatabaseConnectionRequest,
     current_user: UserResponse = Depends(get_current_active_user),
+    _rate_limit: None = Depends(rate_limit_user_request),
 ):
     try:
         db = connect_user_database(
@@ -44,7 +47,7 @@ def connect_database(
     except Exception as e:
         raise HTTPException(
             status_code=400,
-            detail=f"Database connection failed: {str(e)}"
+            detail=f"Database connection failed: {sanitize_log_message(str(e))}"
         )
 
 

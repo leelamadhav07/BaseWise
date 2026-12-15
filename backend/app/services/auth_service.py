@@ -59,12 +59,24 @@ def _hash_token(raw_token: str) -> str:
 
 
 def _resolve_jwt_secret(explicit_secret: Optional[str] = None) -> str:
-    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    env_val = os.getenv("ENVIRONMENT", "").strip().lower()
+    app_env_val = os.getenv("APP_ENV", "").strip().lower()
+    app_env = "production" if (env_val == "production" or app_env_val == "production") else (env_val or app_env_val or "development")
     secret = explicit_secret if explicit_secret is not None else os.getenv("JWT_SECRET_KEY", "")
     if app_env == "production":
-        if not secret or len(secret) < 32:
+        if (
+            not secret
+            or len(secret) < 32
+            or secret.strip().lower()
+            in {
+                "replace_with_at_least_32_character_random_secret_key",
+                "changeme",
+                "secret",
+                "your-secret-key",
+            }
+        ):
             raise RuntimeError(
-                "JWT_SECRET_KEY must be configured with at least 32 characters when APP_ENV=production."
+                "JWT_SECRET_KEY must be configured with at least 32 characters when ENVIRONMENT=production."
             )
         return secret
 

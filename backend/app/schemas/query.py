@@ -1,14 +1,22 @@
 from typing import Any, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class QueryRequest(BaseModel):
-    question: str
+    question: str = Field(..., min_length=1, max_length=2000)
     use_context: bool = True
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Question cannot be empty.")
+        return cleaned
 
 
 class ConfirmQueryRequest(BaseModel):
-    confirmation_token: str
+    confirmation_token: str = Field(..., min_length=8, max_length=256)
 
 
 class QueryExecutionResult(BaseModel):

@@ -2,6 +2,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
+from app.core.rate_limit import enforce_daily_llm_quota, rate_limit_user_request
 from app.dependencies.auth import get_current_active_user
 from app.routers.query import get_query_service
 from app.schemas.auth import UserResponse
@@ -100,6 +101,8 @@ def delete_history_entry(
 def rerun_history_entry(
     entry_id: int,
     current_user: UserResponse = Depends(get_current_active_user),
+    _rate_limit: None = Depends(rate_limit_user_request),
+    _daily_quota: None = Depends(enforce_daily_llm_quota),
     service: QueryService = Depends(get_query_service),
 ):
     try:
