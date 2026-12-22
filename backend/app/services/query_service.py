@@ -11,7 +11,12 @@ from typing import Any, Optional
 from app.dependencies.database import get_database, resolve_user_database
 from app.services.history_service import DEFAULT_HISTORY_DB_PATH, HistoryService
 from app.services.schema_service import SchemaService
-from app.services.llm_service import DEFAULT_MAX_PREVIEW_ROWS, LLMService
+from app.services.llm_service import (
+    DEFAULT_MAX_PREVIEW_ROWS,
+    DDL_ERROR_MESSAGE,
+    LLMService,
+    _is_ddl_intent,
+)
 from app.services.sql_safety_service import SQLSafetyService
 from app.services.sql_execution_service import SQLExecutionService, SQLExecutionError
 
@@ -82,6 +87,12 @@ class QueryService:
         use_context: bool = True,
     ) -> dict:
         database = resolve_user_database(get_database, user_id)
+
+        # Gate DDL/natural-language schema-altering requests at the service layer,
+        # before any LLM call, so mocked LLMs cannot bypass the safety policy.
+        if _is_ddl_intent(question):
+            raise ValueError(DDL_ERROR_MESSAGE)
+
         schema_service = (
             SchemaService(database, user_id=user_id)
             if "user_id" in inspect.signature(SchemaService).parameters

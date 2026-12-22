@@ -653,7 +653,7 @@ export function LandingPage() {
                     {isAuthenticated ? "Open Workbench" : "Get started free"}
                   </Link>
                   <Link
-                    to="/login"
+                    to={isAuthenticated ? "/history" : "/login"}
                     className="inline-flex items-center rounded-full border border-[#DBDBDB] bg-white/80 px-7 py-3 text-[15px] font-medium text-[#151515] transition hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
                   >
                     {isAuthenticated ? "View History" : "Log in"}

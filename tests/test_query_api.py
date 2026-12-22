@@ -12,6 +12,7 @@ from psycopg2.extras import NumericRange
 import pytest
 
 from app.dependencies.auth import get_current_active_user
+from app.dependencies.database import database_manager
 from app.main import app
 from app.routers.query import get_query_service
 from app.schemas.auth import UserResponse
@@ -74,10 +75,15 @@ def client():
         created_at="2026-01-01T00:00:00+00:00",
         updated_at="2026-01-01T00:00:00+00:00",
     )
+    # Register an active connection for user 1 so route-level connection checks pass.
+    database_manager._connections[1] = _FakeDatabase(_FakeConnection(_FakeCursor([], [])))
+    database_manager._urls[1] = "postgresql://fake:fake@localhost:5432/fake"
     try:
         yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
+        database_manager._connections.clear()
+        database_manager._urls.clear()
 
 
 def test_app_main_imports_without_groq_api_key(monkeypatch):

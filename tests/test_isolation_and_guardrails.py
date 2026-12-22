@@ -237,6 +237,156 @@ def test_per_user_database_isolation_and_logout_cleanup(client, monkeypatch, tmp
     assert "No active database connected" in rerun_disconnected.json()["detail"]
 
 
+def test_ddl_prompts_return_blocked_ddl_message(client, monkeypatch, tmp_path):
+    """DDL/natural-language schema-altering prompts must return the accurate blocked-DDL
+    message, NOT the off-topic "doesn't appear to be a database query" message."""
+    db_file = tmp_path / "ddl.db"
+    auth_svc = AuthService(db_path=db_file)
+    history_svc = HistoryService(db_path=db_file)
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "SELECT 1"
+    mock_llm.generate_answer.return_value = "Ok"
+
+    query_svc = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+        history_service=history_svc,
+    )
+
+    monkeypatch.setattr(db_dep, "Database", _FakeUserDatabase)
+    app.dependency_overrides[get_auth_service] = lambda: auth_svc
+    app.dependency_overrides[get_history_service] = lambda: history_svc
+    app.dependency_overrides[get_query_service] = lambda: query_svc
+
+    tokens = _register_and_login(client, "ddl@example.com")
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    assert (
+        client.post(
+            "/database/connect",
+            headers=headers,
+            json={"database_url": "postgresql://postgres:pass@db.example.com:5432/postgres"},
+        ).status_code
+        == 200
+    )
+
+    for ddl_question in [
+        "Create a table leela",
+        "change data type of quantity to double",
+        "drop table orders",
+        "alter table books add column hack text",
+        "truncate table orders",
+    ]:
+        resp = client.post("/query/", headers=headers, json={"question": ddl_question})
+        assert resp.status_code == 400, f"DDL prompt {ddl_question!r} did not return 400"
+        detail = resp.json()["detail"]
+        assert "Schema-modifying statements" in detail, f"Wrong message for {ddl_question!r}: {detail}"
+        assert "doesn't appear to be a database query" not in detail
+
+    mock_llm.generate_sql.assert_not_called()
+
+
+def test_off_topic_prompt_still_returns_off_topic_message(client, monkeypatch, tmp_path):
+    """Non-DDL off-topic prompts (e.g. "Write a poem") still get the off-topic message."""
+    db_file = tmp_path / "offtopic2.db"
+    auth_svc = AuthService(db_path=db_file)
+    history_svc = HistoryService(db_path=db_file)
+
+    monkeypatch.setattr(db_dep, "Database", _FakeUserDatabase)
+    monkeypatch.setenv("GROQ_API_KEY", "test-dummy")
+
+    from app.services.llm_service import LLMService
+
+    llm_svc = LLMService()
+    mock_exec = MagicMock()
+    query_svc = QueryService(
+        llm_service=llm_svc,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        history_service=history_svc,
+    )
+
+    app.dependency_overrides[get_auth_service] = lambda: auth_svc
+    app.dependency_overrides[get_history_service] = lambda: history_svc
+    app.dependency_overrides[get_query_service] = lambda: query_svc
+
+    tokens = _register_and_login(client, "offtopic2@example.com")
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert (
+        client.post(
+            "/database/connect",
+            headers=headers,
+            json={"database_url": "postgresql://postgres:pass@db.example.com:5432/postgres"},
+        ).status_code
+        == 200
+    )
+
+    resp = client.post("/query/", headers=headers, json={"question": "hello"})
+    assert resp.status_code == 400
+    assert "doesn't appear to be a database query" in resp.json()["detail"]
+    mock_exec.execute.assert_not_called()
+
+
+class _TimeoutDatabase:
+    """Fake Database that raises DatabaseTimeoutError on connect (simulates IPv6/unreachable)."""
+
+    def __init__(self, database_url: str):
+        self.database_url = database_url
+        self.connection = None
+
+    def connect(self):
+        from basewise.database import DatabaseTimeoutError
+
+        raise DatabaseTimeoutError("could not translate host name: invalid IPv6 address")
+
+    def is_connected(self):
+        return False
+
+    def close(self):
+        pass
+
+
+def test_unreachable_ipv6_db_returns_sanitized_session_pooler_message(client, monkeypatch, tmp_path):
+    """IPv6/unreachable connection errors must return the sanitized Session Pooler
+    guidance without leaking raw IPs, credentials, or stack traces."""
+    db_file = tmp_path / "ipv6.db"
+    auth_svc = AuthService(db_path=db_file)
+    history_svc = HistoryService(db_path=db_file)
+
+    monkeypatch.setattr(db_dep, "Database", _TimeoutDatabase)
+    app.dependency_overrides[get_auth_service] = lambda: auth_svc
+    app.dependency_overrides[get_history_service] = lambda: history_svc
+    app.dependency_overrides[get_query_service] = lambda: QueryService(
+        llm_service=MagicMock(),
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+        history_service=history_svc,
+    )
+
+    tokens = _register_and_login(client, "ipv6@example.com")
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    # IPv6 direct-connection URI
+    resp = client.post(
+        "/database/connect",
+        headers=headers,
+        json={"database_url": "postgresql://postgres:SuperSecret123@[2001:db8::1]:5432/postgres"},
+    )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "Unable to reach the database server" in detail
+    assert "Session Pooler" in detail
+    assert "pooler.supabase.com:5432" in detail
+    # No IP, credential, or stack-trace leakage
+    assert "2001:db8" not in detail
+    assert "::1" not in detail
+    assert "SuperSecret123" not in detail
+    assert "Traceback" not in detail
+    assert "psycopg2" not in detail
+    assert "OperationalError" not in detail
+
+
 def test_off_topic_prompt_rejected_with_400_and_not_logged(client, monkeypatch, tmp_path):
     db_file = tmp_path / "offtopic.db"
     auth_svc = AuthService(db_path=db_file)
@@ -276,3 +426,93 @@ def test_off_topic_prompt_rejected_with_400_and_not_logged(client, monkeypatch, 
     assert "doesn't appear to be a database query" in resp.json()["detail"]
     mock_exec.execute.assert_not_called()
     assert client.get("/history/", headers=headers).json()["total"] == 0
+
+
+def test_disconnected_query_returns_400(client, monkeypatch, tmp_path):
+    """POST /query/ without an active database connection must return HTTP 400."""
+    db_file = tmp_path / "disconn_query.db"
+    auth_svc = AuthService(db_path=db_file)
+    history_svc = HistoryService(db_path=db_file)
+    monkeypatch.setattr(db_dep, "Database", _FakeUserDatabase)
+
+    app.dependency_overrides[get_auth_service] = lambda: auth_svc
+    app.dependency_overrides[get_history_service] = lambda: history_svc
+    app.dependency_overrides[get_query_service] = lambda: QueryService(
+        llm_service=MagicMock(),
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+        history_service=history_svc,
+    )
+
+    tokens = _register_and_login(client, "disconn_query@example.com")
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    # No database connected -> 400
+    resp = client.post("/query/", headers=headers, json={"question": "Show books"})
+    assert resp.status_code == 400
+    assert "No active database connected" in resp.json()["detail"]
+
+
+def test_disconnected_confirm_returns_400(client, monkeypatch, tmp_path):
+    """POST /query/confirm without an active database connection must return HTTP 400."""
+    db_file = tmp_path / "disconn_confirm.db"
+    auth_svc = AuthService(db_path=db_file)
+    history_svc = HistoryService(db_path=db_file)
+    monkeypatch.setattr(db_dep, "Database", _FakeUserDatabase)
+
+    app.dependency_overrides[get_auth_service] = lambda: auth_svc
+    app.dependency_overrides[get_history_service] = lambda: history_svc
+    app.dependency_overrides[get_query_service] = lambda: QueryService(
+        llm_service=MagicMock(),
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+        history_service=history_svc,
+    )
+
+    tokens = _register_and_login(client, "disconn_confirm@example.com")
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    # No database connected -> 400 (even with a dummy confirmation token)
+    resp = client.post(
+        "/query/confirm",
+        headers=headers,
+        json={"confirmation_token": "dummy_token_12345"},
+    )
+    assert resp.status_code == 400
+    assert "No active database connected" in resp.json()["detail"]
+
+
+def test_disconnected_rerun_returns_400(client, monkeypatch, tmp_path):
+    """POST /history/{id}/rerun without an active database connection must return HTTP 400."""
+    db_file = tmp_path / "disconn_rerun.db"
+    auth_svc = AuthService(db_path=db_file)
+    history_svc = HistoryService(db_path=db_file)
+    monkeypatch.setattr(db_dep, "Database", _FakeUserDatabase)
+
+    app.dependency_overrides[get_auth_service] = lambda: auth_svc
+    app.dependency_overrides[get_history_service] = lambda: history_svc
+    app.dependency_overrides[get_query_service] = lambda: QueryService(
+        llm_service=MagicMock(),
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=SQLExecutionService(),
+        history_service=history_svc,
+    )
+
+    tokens = _register_and_login(client, "disconn_rerun@example.com")
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    # Record a history entry so we have a valid ID to rerun
+    history_svc.record_entry(
+        user_id=tokens["user"]["id"],
+        question="Show books",
+        sql="SELECT 1",
+        safe=True,
+        status="executed",
+    )
+    entries = client.get("/history/", headers=headers).json()["items"]
+    assert len(entries) == 1
+
+    # No database connected -> 400
+    resp = client.post(f"/history/{entries[0]['id']}/rerun", headers=headers)
+    assert resp.status_code == 400
+    assert "No active database connected" in resp.json()["detail"]

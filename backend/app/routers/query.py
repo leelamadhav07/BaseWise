@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.rate_limit import enforce_daily_llm_quota, rate_limit_user_request
 from app.dependencies.auth import get_current_active_user
+from app.dependencies.database import database_manager
 from app.schemas.auth import UserResponse
 from app.schemas.query import ConfirmQueryRequest, QueryRequest, QueryResponse
 from app.services.query_service import QueryService
@@ -24,6 +25,15 @@ def get_query_service() -> QueryService:
     return _query_service
 
 
+def _require_active_connection(user_id: int) -> None:
+    """Reject requests when the user has no live, open database connection."""
+    if not database_manager.is_connected(user_id):
+        raise HTTPException(
+            status_code=400,
+            detail="No active database connected. Connect a PostgreSQL database before running or re-running queries.",
+        )
+
+
 @router.post("/", response_model=QueryResponse, response_model_exclude_none=True)
 def process_query(
     request: QueryRequest,
@@ -32,6 +42,7 @@ def process_query(
     _daily_quota: None = Depends(enforce_daily_llm_quota),
     service: QueryService = Depends(get_query_service),
 ):
+    _require_active_connection(current_user.id)
     try:
         return service.process_question(
             request.question,
@@ -59,6 +70,7 @@ def confirm_query(
     _rate_limit: None = Depends(rate_limit_user_request),
     service: QueryService = Depends(get_query_service),
 ):
+    _require_active_connection(current_user.id)
     try:
         return service.confirm_query(request.confirmation_token, user_id=current_user.id)
     except LookupError as e:

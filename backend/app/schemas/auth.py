@@ -13,6 +13,8 @@ class RegisterRequest(BaseModel):
     full_name: str = Field(min_length=1, max_length=120)
     password: str = Field(..., min_length=8, max_length=128)
 
+    model_config = ConfigDict(extra="forbid")
+
     @field_validator("email")
     @classmethod
     def validate_email(cls, value: str) -> str:
@@ -39,6 +41,8 @@ class LoginRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=254)
     password: str = Field(..., min_length=1, max_length=128)
 
+    model_config = ConfigDict(extra="forbid")
+
 
 class UserResponse(BaseModel):
     id: int
@@ -63,14 +67,20 @@ class TokenResponse(BaseModel):
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(..., min_length=16, max_length=512)
 
+    model_config = ConfigDict(extra="forbid")
+
 
 class LogoutRequest(BaseModel):
     refresh_token: str = Field(..., min_length=16, max_length=512)
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=1, max_length=128)
     new_password: str = Field(..., min_length=8, max_length=128)
+
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("new_password")
     @classmethod

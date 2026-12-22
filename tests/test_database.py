@@ -23,7 +23,7 @@ def test_database_missing_url_raises():
     db.database_url = None
     with pytest.raises(DatabaseConnectionError) as exc_info:
         db.connect()
-    assert "not specified" in str(exc_info.value)
+    assert "required" in str(exc_info.value)
 
 
 @pytest.mark.live_db

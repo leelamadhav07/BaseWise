@@ -133,6 +133,10 @@ export function ConnectDatabaseModal({
               Credentials are transmitted directly to the backend session and are never stored in
               browser storage or exposed in query history.
             </p>
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              Using Supabase? Paste the IPv4 Session Pooler URI (port 5432) instead of the Direct
+              Connection URI.
+            </p>
           </div>
 
           {error && (

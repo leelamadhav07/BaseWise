@@ -1,13 +1,4 @@
-import os
 import psycopg2
-from dotenv import load_dotenv
-
-# Automatically load environment variables from .env or backend/.env if present
-load_dotenv()
-backend_env = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "backend", ".env")
-if os.path.exists(backend_env):
-    load_dotenv(backend_env)
-
 
 
 class DatabaseError(Exception):
@@ -34,19 +25,31 @@ class DatabaseTimeoutError(DatabaseConnectionError):
     pass
 
 
+_DATABASE_TIMEOUT_HINTS = (
+    "timeout",
+    "timed out",
+    "unreachable",
+    "could not translate host name",
+    "connection refused",
+    "0x0000274c",
+    "network is unreachable",
+    "cannot assign requested address",
+    "no route to host",
+    "connection timed out",
+)
+
+
 class Database:
     """Handles the PostgreSQL database connection."""
 
-    def __init__(self, database_url: str | None = None):
-        self.database_url = database_url or os.getenv("DATABASE_URL")
+    def __init__(self, database_url: str):
+        self.database_url = database_url
         self.connection = None
 
     def connect(self):
         """Establish a connection to the PostgreSQL database."""
         if not self.database_url:
-            raise DatabaseConnectionError(
-                "Database URL is not specified and DATABASE_URL environment variable is not set."
-            )
+            raise DatabaseConnectionError("Database URL is required.")
 
         try:
             self.connection = psycopg2.connect(self.database_url)
@@ -60,28 +63,15 @@ class Database:
                 or "tenant/user" in err_msg_lower
                 or "authentication failed" in err_msg_lower
             ):
-                raise DatabaseAuthenticationError(
-                    f"Authentication failed: {err_msg.strip()}"
-                ) from e
-            elif (
-                "timeout" in err_msg_lower
-                or "timed out" in err_msg_lower
-                or "unreachable" in err_msg_lower
-                or "could not translate host name" in err_msg_lower
-                or "connection refused" in err_msg_lower
-                or "0x0000274c" in err_msg_lower
-            ):
+                raise DatabaseAuthenticationError("Authentication failed: invalid credentials.") from e
+            elif any(hint in err_msg_lower for hint in _DATABASE_TIMEOUT_HINTS):
                 raise DatabaseTimeoutError(
-                    f"Connection timed out or network unreachable: {err_msg.strip()}"
+                    "Connection timed out or network unreachable."
                 ) from e
             else:
-                raise DatabaseConnectionError(
-                    f"Database connection failed: {err_msg.strip()}"
-                ) from e
+                raise DatabaseConnectionError("Database connection failed.") from e
         except Exception as e:
-            raise DatabaseConnectionError(
-                f"Unexpected connection error: {e}"
-            ) from e
+            raise DatabaseConnectionError("Unexpected connection error.") from e
 
     def close(self):
         """Close the database connection."""

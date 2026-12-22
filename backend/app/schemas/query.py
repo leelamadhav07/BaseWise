@@ -6,6 +6,8 @@ class QueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
     use_context: bool = True
 
+    model_config = ConfigDict(extra="forbid")
+
     @field_validator("question")
     @classmethod
     def validate_question(cls, value: str) -> str:
@@ -17,6 +19,8 @@ class QueryRequest(BaseModel):
 
 class ConfirmQueryRequest(BaseModel):
     confirmation_token: str = Field(..., min_length=8, max_length=256)
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class QueryExecutionResult(BaseModel):

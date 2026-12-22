@@ -20,6 +20,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { ApiError } from "../api/client";
+import { getDatabaseStatus } from "../api/database";
 import { confirmPendingQuery, executeNaturalQuery } from "../api/query";
 import { HitlConfirmationPanel } from "../components/HitlConfirmationPanel";
 import { ResultsDataGrid } from "../components/ResultsDataGrid";
@@ -34,10 +35,91 @@ function formatProviderName(provider?: string): string {
   return provider;
 }
 
+/**
+ * Render an answer summary safely without dangerouslySetInnerHTML.
+ * Parses **bold**, bullet points (- / *), and numbered lists (1. / 2. / 3.)
+ * into properly aligned React JSX.
+ */
+function renderAnswerSummary(answer: string): JSX.Element {
+  const lines = answer.split("\n");
+  const nodes: JSX.Element[] = [];
+  let currentList: "ul" | "ol" | null = null;
+  let listItems: JSX.Element[] = [];
+
+  const flushList = () => {
+    if (!currentList || listItems.length === 0) return;
+    nodes.push(
+      currentList === "ul" ? (
+        <ul className="list-disc pl-6 space-y-1.5 text-[#151515] leading-relaxed mt-2">
+          {listItems}
+        </ul>
+      ) : (
+        <ol className="list-decimal pl-6 space-y-1.5 text-[#151515] leading-relaxed mt-2">
+          {listItems}
+        </ol>
+      ),
+    );
+    currentList = null;
+    listItems = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const trimmed = line.trim();
+    const bulletMatch = trimmed.match(/^[-*]\s+(.*)$/);
+    const numberMatch = trimmed.match(/^\d+\.\s+(.*)$/);
+
+    if (bulletMatch || numberMatch) {
+      // Flush any pending intro paragraph before starting a list.
+      flushList();
+      currentList = bulletMatch ? "ul" : "ol";
+      const content = (bulletMatch ? bulletMatch[1] : numberMatch[1])!.trim();
+      listItems.push(
+        <li key={nodes.length + listItems.length} className="mb-1">
+          {renderInlineBold(content)}
+        </li>,
+      );
+    } else {
+      // Flush the list when hitting a non-list line.
+      flushList();
+      currentList = null;
+      if (trimmed.length > 0) {
+        nodes.push(
+          <p key={nodes.length} className="text-[#151515] leading-relaxed mb-2">
+            {renderInlineBold(trimmed)}
+          </p>,
+        );
+      }
+    }
+  }
+  flushList();
+
+  return <div className="space-y-3">{nodes}</div>;
+}
+
+/**
+ * Render inline **bold** markdown into <strong> elements without dangerouslySetInnerHTML.
+ */
+function renderInlineBold(text: string): (string | JSX.Element)[] {
+  const parts = text.split(/\*\*(.+?)\*\*/);
+  const nodes: (string | JSX.Element)[] = [];
+  parts.forEach((part, idx) => {
+    if (part.length === 0) return;
+    if (idx % 2 === 1) {
+      nodes.push(<strong key={idx} className="font-semibold">{part}</strong>);
+    } else {
+      nodes.push(part);
+    }
+  });
+  return nodes;
+}
+
 export function WorkspacePage() {
   const {
     schema,
+    setSchema,
     isConnected,
+    setIsConnected,
     pendingInsert,
     clearPendingInsert,
     openConnectModal,
@@ -132,12 +214,33 @@ export function WorkspacePage() {
     return chips.slice(0, 3);
   }, [schema]);
 
+  const handleConnectionLoss = useCallback(async () => {
+    try {
+      const status = await getDatabaseStatus();
+      setIsConnected(status.connected);
+      if (!status.connected) {
+        setSchema(null);
+        setResponse(null);
+        setError(null);
+      }
+    } catch {
+      setIsConnected(false);
+      setSchema(null);
+      setResponse(null);
+      setError(null);
+    }
+  }, [setIsConnected, setSchema]);
+
   const submitQuery = useCallback(
     async (promptText?: string) => {
       const targetQuestion = (promptText ?? question).trim();
       if (!isConnected || !targetQuestion || isRunning || isConfirming) return;
 
       setError(null);
+      // Clear stale results immediately when a new Run Query starts, so a
+      // previous ANSWER SUMMARY / Generated SQL / QUERY RESULTS never linger
+      // beneath a new Request Failed banner.
+      setResponse(null);
       setIsRunning(true);
       try {
         const res = await executeNaturalQuery({
@@ -146,6 +249,10 @@ export function WorkspacePage() {
         });
         setResponse(res);
       } catch (err) {
+        setResponse(null);
+        if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
+          await handleConnectionLoss();
+        }
         setError(
           err instanceof ApiError ? err.message : "Failed to execute query request.",
         );
@@ -153,7 +260,7 @@ export function WorkspacePage() {
         setIsRunning(false);
       }
     },
-    [isConnected, question, useContext, isRunning, isConfirming],
+    [isConnected, question, useContext, isRunning, isConfirming, handleConnectionLoss],
   );
 
   const handleFormSubmit = (event: FormEvent) => {
@@ -180,6 +287,10 @@ export function WorkspacePage() {
       });
       setResponse(confirmed);
     } catch (err) {
+      setResponse(null);
+      if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
+        await handleConnectionLoss();
+      }
       setError(
         err instanceof ApiError ? err.message : "Failed to confirm pending mutation.",
       );
@@ -418,9 +529,9 @@ export function WorkspacePage() {
                   </div>
 
                   {response.answer ? (
-                    <p className="mt-3.5 text-[15px] leading-[1.6] text-[#151515]">
-                      {response.answer}
-                    </p>
+                    <div className="mt-3.5">
+                      {renderAnswerSummary(response.answer)}
+                    </div>
                   ) : (
                     <p className="mt-3.5 text-[14px] text-[#646567]">
                       Natural-language summary unavailable; inspect the SQL and result grid below.

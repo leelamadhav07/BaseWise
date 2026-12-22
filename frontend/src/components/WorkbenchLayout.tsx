@@ -23,7 +23,9 @@ import { SchemaExplorer } from "./SchemaExplorer";
 
 export interface WorkbenchOutletContext {
   schema: SchemaResponse | null;
+  setSchema: (schema: SchemaResponse | null) => void;
   isConnected: boolean;
+  setIsConnected: (connected: boolean) => void;
   pendingInsert: { text: string; seq: number } | null;
   clearPendingInsert: () => void;
   openConnectModal: () => void;
@@ -94,8 +96,19 @@ function WorkbenchShell() {
       setStatusMessage(status.message || (status.connected ? "Connected" : "Not connected"));
 
       if (status.connected) {
-        const loadedSchema = await fetchSchema();
-        setSchema(loadedSchema);
+        try {
+          const loadedSchema = await fetchSchema();
+          setSchema(loadedSchema);
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
+            setIsConnected(false);
+            setSchema(null);
+            setStatusMessage("Not connected");
+          } else {
+            setSchema(null);
+            throw err;
+          }
+        }
       } else {
         setSchema(null);
       }
@@ -125,9 +138,15 @@ function WorkbenchShell() {
       setIsConnected(status.connected);
       setStatusMessage(status.message || (status.connected ? "Connected" : "Not connected"));
     } catch (err) {
-      setSchemaError(
-        err instanceof ApiError ? err.message : "Failed to refresh schema.",
-      );
+      if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
+        setIsConnected(false);
+        setSchema(null);
+        setSchemaError("Database connection lost. Please reconnect.");
+      } else {
+        setSchemaError(
+          err instanceof ApiError ? err.message : "Failed to refresh schema.",
+        );
+      }
     } finally {
       setSchemaRefreshing(false);
     }
@@ -458,7 +477,9 @@ function WorkbenchShell() {
               context={
                 {
                   schema,
+                  setSchema,
                   isConnected,
+                  setIsConnected,
                   pendingInsert,
                   clearPendingInsert,
                   openConnectModal: () => setConnectModalOpen(true),

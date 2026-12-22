@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.core.rate_limit import enforce_daily_llm_quota, rate_limit_user_request
 from app.dependencies.auth import get_current_active_user
+from app.dependencies.database import database_manager
 from app.routers.query import get_query_service
 from app.schemas.auth import UserResponse
 from app.schemas.history import HistoryEntryDetail, HistoryListResponse
@@ -20,6 +21,15 @@ router = APIRouter(
 
 def get_history_service() -> HistoryService:
     return get_default_history_service()
+
+
+def _require_active_connection(user_id: int) -> None:
+    """Reject requests when the user has no live, open database connection."""
+    if not database_manager.is_connected(user_id):
+        raise HTTPException(
+            status_code=400,
+            detail="No active database connected. Connect a PostgreSQL database before running or re-running queries.",
+        )
 
 
 @router.get("/", response_model=HistoryListResponse)
@@ -105,6 +115,7 @@ def rerun_history_entry(
     _daily_quota: None = Depends(enforce_daily_llm_quota),
     service: QueryService = Depends(get_query_service),
 ):
+    _require_active_connection(current_user.id)
     try:
         return service.rerun_history_entry(entry_id, user_id=current_user.id)
     except LookupError as e:

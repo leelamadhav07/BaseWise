@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.dependencies.auth import get_current_active_user
 from app.dependencies.database import (
     NoActiveDatabaseError,
+    database_manager,
     get_database,
     resolve_user_database,
 )
@@ -17,10 +18,20 @@ router = APIRouter(
 )
 
 
+def _require_active_connection(user_id: int) -> None:
+    """Reject requests when the user has no live, open database connection."""
+    if not database_manager.is_connected(user_id):
+        raise HTTPException(
+            status_code=400,
+            detail="No active database connected. Connect a PostgreSQL database before running or re-running queries.",
+        )
+
+
 @router.get("/")
 def get_schema(
     current_user: UserResponse = Depends(get_current_active_user),
 ):
+    _require_active_connection(current_user.id)
     try:
         database = resolve_user_database(get_database, current_user.id)
         schema_service = SchemaService(database, user_id=current_user.id)
@@ -33,6 +44,7 @@ def get_schema(
 def refresh_schema(
     current_user: UserResponse = Depends(get_current_active_user),
 ):
+    _require_active_connection(current_user.id)
     try:
         database = resolve_user_database(get_database, current_user.id)
         SchemaService.invalidate_cache(database=database, user_id=current_user.id)

@@ -6,6 +6,7 @@ import pytest
 from app.core.config import sanitize_log_message, validate_startup_security
 from app.dependencies import database as db_dep
 from app.dependencies.auth import get_auth_service
+from app.dependencies.database import database_manager
 from app.main import app, create_app
 from app.routers.history import get_history_service
 from app.routers.query import get_query_service
@@ -231,6 +232,13 @@ def test_idor_blocked_across_history_export_and_confirm(client, monkeypatch, tmp
     tokens_b = _register_and_login(client, "attacker_b@example.com")
     headers_a = {"Authorization": f"Bearer {tokens_a['access_token']}"}
     headers_b = {"Authorization": f"Bearer {tokens_b['access_token']}"}
+
+    # Register active connections for both users so route-level connection checks pass.
+    # user_a connects via the /database/connect route below; user_b needs a direct registration.
+    fake_db_b = _FakeDB("postgresql://fake:fake@localhost:5432/fake")
+    fake_db_b.connect()
+    database_manager._connections[tokens_b["user"]["id"]] = fake_db_b
+    database_manager._urls[tokens_b["user"]["id"]] = "postgresql://fake:fake@localhost:5432/fake"
 
     assert (
         client.post(

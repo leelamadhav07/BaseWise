@@ -8,6 +8,7 @@ import jwt
 import pytest
 
 from app.dependencies.auth import SlidingWindowRateLimiter, get_auth_rate_limiter, get_auth_service
+from app.dependencies.database import database_manager
 from app.main import app
 from app.routers.history import get_history_service
 from app.routers.query import get_query_service
@@ -58,6 +59,9 @@ class _FakeDatabase:
 
     def is_connected(self):
         return True
+
+    def close(self):
+        pass
 
 
 @pytest.fixture
@@ -383,6 +387,14 @@ def test_cross_user_isolation_history_and_confirmation_tokens(client, monkeypatc
     _, user_b_tokens = _register_and_login(client, "userb@example.com", "StrongPass1", "User B")
     headers_a = {"Authorization": f"Bearer {user_a_tokens['access_token']}"}
     headers_b = {"Authorization": f"Bearer {user_b_tokens['access_token']}"}
+
+    # Register active connections for both users so route-level connection checks pass.
+    fake_db_a = _FakeDatabase(_FakeConnection(_FakeCursor([], [])))
+    fake_db_b = _FakeDatabase(_FakeConnection(_FakeCursor([], [])))
+    database_manager._connections[user_a_tokens["user"]["id"]] = fake_db_a
+    database_manager._urls[user_a_tokens["user"]["id"]] = "postgresql://fake:fake@localhost:5432/fake"
+    database_manager._connections[user_b_tokens["user"]["id"]] = fake_db_b
+    database_manager._urls[user_b_tokens["user"]["id"]] = "postgresql://fake:fake@localhost:5432/fake"
 
     # User A executes a SELECT and stages a DELETE
     r_select = client.post("/query/", headers=headers_a, json={"question": "List books"})

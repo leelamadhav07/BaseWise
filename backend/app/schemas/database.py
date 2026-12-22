@@ -1,5 +1,5 @@
 from typing import Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class DatabaseConnectionRequest(BaseModel):
@@ -8,6 +8,8 @@ class DatabaseConnectionRequest(BaseModel):
         max_length=1024,
         description="PostgreSQL connection URL (postgresql:// or postgres://).",
     )
+
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("database_url")
     @classmethod

@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.dependencies.auth import get_current_active_user
+from app.dependencies.database import database_manager
 from app.main import app
 from app.routers.history import get_history_service
 from app.routers.query import get_query_service
@@ -67,10 +68,15 @@ def client():
         created_at="2026-01-01T00:00:00+00:00",
         updated_at="2026-01-01T00:00:00+00:00",
     )
+    # Register an active connection for user 1 so route-level connection checks pass.
+    database_manager._connections[1] = _FakeDatabase(_FakeConnection(_FakeCursor([], [])))
+    database_manager._urls[1] = "postgresql://fake:fake@localhost:5432/fake"
     try:
         yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
+        database_manager._connections.clear()
+        database_manager._urls.clear()
 
 
 def _setup_pipeline(monkeypatch, sql_sequence, answer="Operation succeeded.", cursor=None, exec_side_effect=None):
@@ -120,7 +126,7 @@ def test_automatic_recording_across_query_and_confirm_flows(client, monkeypatch,
     r1 = client.post("/query/", json={"question": "List book IDs"})
     assert r1.status_code == 200
 
-    r2 = client.post("/query/", json={"question": "Drop books table"})
+    r2 = client.post("/query/", json={"question": "Remove all book records"})
     assert r2.status_code == 200
     assert r2.json()["safe"] is False
 

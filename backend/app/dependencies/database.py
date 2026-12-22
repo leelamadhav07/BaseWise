@@ -5,7 +5,7 @@ from typing import Callable, Optional
 from urllib.parse import quote, unquote
 
 from app.services.schema_service import SchemaService
-from basewise.database import Database
+from basewise.database import Database, DatabaseError
 
 
 NO_ACTIVE_DATABASE_MESSAGE = (
@@ -172,7 +172,28 @@ def disconnect_user_database(user_id: Optional[int] = None) -> None:
 
 
 def get_database_status(user_id: Optional[int] = None) -> dict[str, bool]:
-    """Return non-sensitive connection status for the authenticated user's database."""
-    return {
-        "connected": database_manager.is_connected(user_id=user_id),
-    }
+    """Return non-sensitive connection status for the authenticated user's database.
+
+    Actively validates that the connection is live (not stale after a server restart
+    or dropped session) by executing a lightweight SELECT 1 query. Returns
+    connected=False when no database is configured or the connection is dead.
+    """
+    try:
+        database = database_manager.get_database(user_id=user_id)
+        with database.connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            rows = cursor.fetchall()
+        if not rows:
+            raise DatabaseError("SELECT 1 returned no rows.")
+        try:
+            database.connection.rollback()
+        except Exception:
+            pass
+        return {"connected": True}
+    except Exception:
+        # Connection is stale or dead; clean it up so the next request starts fresh.
+        try:
+            database_manager.disconnect(user_id=user_id)
+        except Exception:
+            pass
+        return {"connected": False}

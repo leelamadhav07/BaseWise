@@ -52,6 +52,41 @@ _GREETINGS_AND_FILLER = {
     "testing",
 }
 
+DDL_ERROR_MESSAGE = (
+    "Schema-modifying statements (CREATE, ALTER, DROP, TRUNCATE) are blocked by BaseWise's SQL safety policy. "
+    "BaseWise supports read-only SELECT queries and guarded, dry-run confirmed INSERT/UPDATE/DELETE operations."
+)
+
+_DDL_VERBS = {"create", "alter", "drop", "truncate", "change", "modify"}
+_DDL_OBJECTS = {"table", "column", "index", "view", "schema", "database", "type", "constraint", "trigger"}
+
+
+def _is_ddl_intent(question: str) -> bool:
+    """Detect natural-language requests that intend to modify the database schema (DDL).
+
+    Distinguishes schema-altering requests (e.g. "Create a table leela",
+    "change data type of quantity to double", "drop table orders") from
+    conversational/off-topic prompts so each receives an accurate error message.
+    """
+    normalized = re.sub(r"[^\w\s]", " ", question).strip().lower()
+    normalized = re.sub(r"\s+", " ", normalized)
+    if not normalized:
+        return False
+
+    tokens = normalized.split()
+    has_ddl_verb = any(t in _DDL_VERBS for t in tokens)
+    if not has_ddl_verb:
+        return False
+    has_ddl_object = any(t in _DDL_OBJECTS for t in tokens)
+    if not has_ddl_object:
+        return False
+
+    # A DDL verb must appear before a DDL object in the token stream (allows
+    # articles/intervening words such as "Create a table leela").
+    verb_indices = [i for i, t in enumerate(tokens) if t in _DDL_VERBS]
+    object_indices = [i for i, t in enumerate(tokens) if t in _DDL_OBJECTS]
+    return any(v < o for v in verb_indices for o in object_indices)
+
 
 def _is_conversational_filler(question: str) -> bool:
     normalized = re.sub(r"[^\w\s]", "", question).strip().lower()
@@ -265,6 +300,9 @@ class LLMService:
         schema: dict,
         conversation_context: Optional[list[dict[str, str]]] = None,
     ) -> str:
+        if _is_ddl_intent(question):
+            raise ValueError(DDL_ERROR_MESSAGE)
+
         if _is_conversational_filler(question):
             raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
 
@@ -410,6 +448,9 @@ RULES:
 4. If truncated is true, briefly note that the summary reflects the returned/previewed subset of rows.
 5. Keep the answer concise, direct, and easy for a non-technical user to read.
 6. Do not include markdown code fences.
+7. Structure your answer with short paragraphs and use simple bullet points (- ) or numbered lists (1. ) when listing multiple items. Do not cram everything into one inline paragraph.
+8. Use **bold** sparingly only for key values or row identifiers.
+
 """
         answer, _, _ = self._call_with_fallback(
             system_prompt="You summarize SQL query results accurately and concisely in plain English.",
