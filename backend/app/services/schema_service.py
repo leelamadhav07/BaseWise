@@ -157,6 +157,22 @@ class SchemaService:
 
         return relationships
 
+    def get_row_counts(self) -> dict[str, int]:
+        """Return approximate live row counts per public table (fast pg_class estimate)."""
+
+        query = """
+        SELECT
+            c.relname,
+            GREATEST(c.reltuples, 0)::bigint
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+        AND c.relkind = 'r';
+        """
+
+        rows = self._fetch_all(query)
+        return {str(table_name): int(row_count) for table_name, row_count in rows}
+
     def get_schema(self, force_refresh: bool = False):
         """Return the complete database schema, using the TTL cache when valid."""
         key = self._cache_key()

@@ -9,16 +9,28 @@ import time
 from typing import Any, Optional
 
 from app.dependencies.database import get_database, resolve_user_database
+from app.services.chart_selector import ChartSelector
+from app.services.confidence import compute_confidence
 from app.services.history_service import DEFAULT_HISTORY_DB_PATH, HistoryService
+from app.services.intent_router import CONVERSATIONAL as CONVERSATIONAL_ROUTE
+from app.services.intent_router import IntentRouter
+from app.services.schema_selector import SchemaSelector
 from app.services.schema_service import SchemaService
 from app.services.llm_service import (
     DEFAULT_MAX_PREVIEW_ROWS,
     DDL_ERROR_MESSAGE,
     LLMService,
+    OFF_TOPIC_ERROR_MESSAGE,
     _is_ddl_intent,
 )
 from app.services.sql_safety_service import SQLSafetyService
 from app.services.sql_execution_service import SQLExecutionService, SQLExecutionError
+from app.services.sql_validation import (
+    extract_table_names,
+    should_skip_pass2,
+    statement_kind,
+    static_validate,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -66,6 +78,9 @@ class QueryService:
         max_auto_rows: int = DEFAULT_MAX_AUTO_ROWS,
         confirmation_ttl_seconds: int = DEFAULT_CONFIRMATION_TTL_SECONDS,
         max_sql_retries: int = DEFAULT_MAX_SQL_RETRIES,
+        intent_router: Optional[IntentRouter] = None,
+        schema_selector: Optional[SchemaSelector] = None,
+        chart_selector: Optional[ChartSelector] = None,
     ):
         self.llm_service = llm_service or LLMService()
         self.sql_safety_service = sql_safety_service or SQLSafetyService()
@@ -73,6 +88,9 @@ class QueryService:
         self.history_service = (
             history_service if history_service is not None else get_default_history_service()
         )
+        self.intent_router = intent_router or IntentRouter()
+        self.schema_selector = schema_selector or SchemaSelector()
+        self.chart_selector = chart_selector or ChartSelector()
         self.auto_execute_max_risk = auto_execute_max_risk
         self.max_auto_rows = max_auto_rows
         self.confirmation_ttl_seconds = confirmation_ttl_seconds
@@ -93,28 +111,39 @@ class QueryService:
         if _is_ddl_intent(question):
             raise ValueError(DDL_ERROR_MESSAGE)
 
+        route = self.intent_router.route(question)
+        if route == CONVERSATIONAL_ROUTE:
+            raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
+
         schema_service = (
             SchemaService(database, user_id=user_id)
             if "user_id" in inspect.signature(SchemaService).parameters
             else SchemaService(database)
         )
-        schema = schema_service.get_schema()
+        full_schema = schema_service.get_schema()
 
         conversation_context = self._get_user_context(user_id=user_id, use_context=use_context)
-        if conversation_context:
-            current_sql = self.llm_service.generate_sql(
-                question=question,
-                schema=schema,
-                conversation_context=conversation_context,
-            )
-        else:
-            current_sql = self.llm_service.generate_sql(
-                question=question,
-                schema=schema,
-            )
+        selection = self._select_schema(
+            full_schema,
+            question,
+            conversation_context,
+            schema_service,
+        )
+        schema = selection["schema"]
+        selected_tables = selection["selected_tables"]
+
+        current_sql, pipeline_meta = self._generate_initial_sql(
+            question=question,
+            schema=schema,
+            full_schema=full_schema,
+            conversation_context=conversation_context,
+            route=route,
+            selected_tables=selected_tables,
+        )
 
         llm_provider, llm_model = self._get_llm_metadata()
         retries_used = 0
+        attempted_sql = {current_sql}
 
         while True:
             assessment = self._assess_sql(current_sql)
@@ -129,6 +158,7 @@ class QueryService:
                     retries_used=retries_used,
                     llm_provider=llm_provider,
                     llm_model=llm_model,
+                    pipeline_meta=pipeline_meta,
                 )
                 self._record_history_safe(response, status="blocked", user_id=user_id)
                 return response
@@ -153,8 +183,10 @@ class QueryService:
                         failed_sql=current_sql,
                         error=e,
                         retries_used=retries_used,
+                        attempted_sql=attempted_sql,
                     )
                     if repaired is not None:
+                        attempted_sql.add(repaired)
                         current_sql = repaired
                         llm_provider, llm_model = self._get_llm_metadata()
                         retries_used += 1
@@ -168,6 +200,7 @@ class QueryService:
                         retries_used=retries_used,
                         llm_provider=llm_provider,
                         llm_model=llm_model,
+                        pipeline_meta=pipeline_meta,
                     )
                     self._record_history_safe(response, status="error", user_id=user_id)
                     return response
@@ -182,6 +215,7 @@ class QueryService:
                     retries_used=retries_used,
                     llm_provider=llm_provider,
                     llm_model=llm_model,
+                    pipeline_meta=pipeline_meta,
                 )
                 prompt_msg = (
                     f"Confirmation required before executing {operation} "
@@ -200,6 +234,7 @@ class QueryService:
                     retries_used=retries_used,
                     llm_provider=llm_provider,
                     llm_model=llm_model,
+                    pipeline_meta=pipeline_meta,
                 )
                 self._record_history_safe(response, status="confirmation_required", user_id=user_id)
                 return response
@@ -222,8 +257,10 @@ class QueryService:
                     failed_sql=current_sql,
                     error=e,
                     retries_used=retries_used,
+                    attempted_sql=attempted_sql,
                 )
                 if repaired is not None:
+                    attempted_sql.add(repaired)
                     current_sql = repaired
                     llm_provider, llm_model = self._get_llm_metadata()
                     retries_used += 1
@@ -237,6 +274,7 @@ class QueryService:
                     retries_used=retries_used,
                     llm_provider=llm_provider,
                     llm_model=llm_model,
+                    pipeline_meta=pipeline_meta,
                 )
                 self._record_history_safe(response, status="error", user_id=user_id)
                 return response
@@ -252,6 +290,7 @@ class QueryService:
                     retries_used=retries_used,
                     llm_provider=llm_provider,
                     llm_model=llm_model,
+                    pipeline_meta=pipeline_meta,
                 )
                 prompt_msg = (
                     f"Confirmation required: {operation} would affect {estimated_rows} row(s), "
@@ -269,6 +308,7 @@ class QueryService:
                     retries_used=retries_used,
                     llm_provider=llm_provider,
                     llm_model=llm_model,
+                    pipeline_meta=pipeline_meta,
                 )
                 self._record_history_safe(response, status="confirmation_required", user_id=user_id)
                 return response
@@ -286,9 +326,231 @@ class QueryService:
                 retries_used=retries_used,
                 llm_provider=llm_provider,
                 llm_model=llm_model,
+                pipeline_meta=pipeline_meta,
+                chart_spec=self._select_chart(clean_result, is_mutation=is_mutation),
+                execution_succeeded=True,
             )
             self._record_history_safe(response, status="executed", user_id=user_id)
             return response
+
+    def _select_schema(
+        self,
+        schema: Any,
+        question: str,
+        conversation_context: Optional[list[dict[str, str]]],
+        schema_service: Any,
+    ) -> dict[str, Any]:
+        try:
+            selection = self.schema_selector.select(
+                schema,
+                question,
+                conversation_context,
+                row_count_provider=lambda: self._get_row_counts(schema_service),
+            )
+        except Exception as exc:
+            logger.warning("Schema selection failed; using the full schema: %s", exc)
+            tables = schema.get("tables", {}) if isinstance(schema, dict) else {}
+            return {
+                "schema": schema,
+                "selected_tables": list(tables) if isinstance(tables, dict) else [],
+            }
+
+        selected_schema = selection.get("schema") if isinstance(selection, dict) else None
+        selected_tables = selection.get("selected_tables") if isinstance(selection, dict) else None
+        return {
+            "schema": selected_schema if isinstance(selected_schema, dict) else schema,
+            "selected_tables": selected_tables if isinstance(selected_tables, list) else [],
+        }
+
+    def _get_row_counts(self, schema_service: Any) -> Optional[dict[str, int]]:
+        try:
+            counts = schema_service.get_row_counts()
+        except Exception:
+            return None
+        if not isinstance(counts, dict):
+            return None
+        return {
+            str(name): int(count)
+            for name, count in counts.items()
+            if isinstance(count, (int, float)) and not isinstance(count, bool)
+        }
+
+    def _generate_initial_sql(
+        self,
+        *,
+        question: str,
+        schema: Any,
+        full_schema: Any,
+        conversation_context: Optional[list[dict[str, str]]],
+        route: str,
+        selected_tables: list[str],
+    ) -> tuple[str, dict[str, Any]]:
+        pipeline_meta: dict[str, Any] = {
+            "route": route,
+            "selected_tables": list(selected_tables),
+            "p1": None,
+            "p2": None,
+            "review_skipped": True,
+            "veto_reasons": [],
+        }
+
+        candidate = self._try_generate_candidate(question, schema, conversation_context)
+        if candidate is None:
+            if conversation_context:
+                sql = self.llm_service.generate_sql(
+                    question=question,
+                    schema=schema,
+                    conversation_context=conversation_context,
+                )
+            else:
+                sql = self.llm_service.generate_sql(question=question, schema=schema)
+            return sql, pipeline_meta
+
+        sql = candidate["sql"]
+        p1 = candidate["confidence_p1"]
+        pipeline_meta["p1"] = p1
+
+        static_result = static_validate(sql, full_schema)
+        pipeline_meta["veto_reasons"] = list(static_result.get("veto_reasons") or [])
+
+        if not candidate.get("structured", False):
+            pipeline_meta["veto_reasons"].append(
+                "Pass 1 output was unstructured; self-critique was skipped."
+            )
+            return sql, pipeline_meta
+
+        if should_skip_pass2(sql, static_result, p1):
+            return sql, pipeline_meta
+
+        critique = self._try_critique(question, sql, schema, conversation_context)
+        if critique is None:
+            return sql, pipeline_meta
+
+        pipeline_meta["p2"] = critique["confidence_p2"]
+        pipeline_meta["review_skipped"] = False
+        return critique["sql"] or sql, pipeline_meta
+
+    def _try_generate_candidate(
+        self,
+        question: str,
+        schema: Any,
+        conversation_context: Optional[list[dict[str, str]]],
+    ) -> Optional[dict[str, Any]]:
+        method = getattr(self.llm_service, "generate_sql_candidate", None)
+        if not callable(method):
+            return None
+        try:
+            if conversation_context:
+                result = method(
+                    question=question,
+                    schema=schema,
+                    conversation_context=conversation_context,
+                )
+            else:
+                result = method(question=question, schema=schema)
+        except ValueError:
+            raise
+        except Exception as exc:
+            logger.warning("Structured SQL generation failed; falling back: %s", exc)
+            return None
+
+        if not isinstance(result, dict):
+            return None
+        sql = result.get("sql")
+        if not isinstance(sql, str) or not sql.strip():
+            return None
+        try:
+            p1 = float(result.get("confidence_p1"))
+        except (TypeError, ValueError):
+            p1 = 0.5
+        return {
+            "sql": sql,
+            "confidence_p1": max(0.0, min(1.0, p1)),
+            "structured": bool(result.get("structured", True)),
+        }
+
+    def _try_critique(
+        self,
+        question: str,
+        sql: str,
+        schema: Any,
+        conversation_context: Optional[list[dict[str, str]]],
+    ) -> Optional[dict[str, Any]]:
+        method = getattr(self.llm_service, "critique_sql", None)
+        if not callable(method):
+            return None
+        try:
+            if conversation_context:
+                result = method(
+                    question=question,
+                    sql=sql,
+                    schema=schema,
+                    conversation_context=conversation_context,
+                )
+            else:
+                result = method(question=question, sql=sql, schema=schema)
+        except Exception as exc:
+            logger.warning("Pass 2 self-critique failed: %s", exc)
+            return None
+
+        if not isinstance(result, dict):
+            return None
+        try:
+            p2 = float(result.get("confidence_p2"))
+        except (TypeError, ValueError):
+            return None
+        revised = result.get("sql")
+        return {
+            "sql": revised if isinstance(revised, str) and revised.strip() else sql,
+            "confidence_p2": max(0.0, min(1.0, p2)),
+        }
+
+    def _select_chart(self, result: Any, is_mutation: bool) -> Optional[dict[str, Any]]:
+        if is_mutation or not isinstance(result, dict):
+            return None
+        columns = result.get("columns")
+        rows = result.get("rows")
+        if not isinstance(columns, list) or not isinstance(rows, list) or not columns or not rows:
+            return None
+        try:
+            spec = self.chart_selector.select_chart(columns, rows)
+        except Exception:
+            return None
+        return spec if isinstance(spec, dict) else None
+
+    @staticmethod
+    def _schema_for_sql(schema: Any, sql: str) -> Any:
+        tables = schema.get("tables") if isinstance(schema, dict) else None
+        if not isinstance(tables, dict) or not tables:
+            return schema
+        narrowed = {
+            name: tables[name]
+            for name in extract_table_names(sql)
+            if name in tables
+        }
+        return {"tables": narrowed} if narrowed else schema
+
+    def _should_abort_repair(self, failed_sql: str, repaired_sql: str) -> bool:
+        failed_kind = statement_kind(failed_sql)
+        repaired_kind = statement_kind(repaired_sql)
+        if failed_kind == repaired_kind:
+            return False
+
+        assessment = self._assess_sql(repaired_sql)
+        if not assessment.get("safe"):
+            return False
+        if (
+            assessment.get("operation") in DML_OPERATIONS
+            and int(assessment.get("risk_score") or 0) > self.auto_execute_max_risk
+        ):
+            return False
+
+        logger.info(
+            "Aborting SQL repair: statement type changed from %s to %s.",
+            failed_kind,
+            repaired_kind,
+        )
+        return True
 
     def _get_user_context(
         self,
@@ -316,6 +578,7 @@ class QueryService:
         failed_sql: str,
         error: SQLExecutionError,
         retries_used: int,
+        attempted_sql: Optional[set[str]] = None,
     ) -> Optional[str]:
         if retries_used >= self.max_sql_retries:
             return None
@@ -325,18 +588,24 @@ class QueryService:
         try:
             repaired_sql = self.llm_service.fix_sql(
                 question=question,
-                schema=schema,
+                schema=self._schema_for_sql(schema, failed_sql),
                 failed_sql=failed_sql,
                 db_error=sanitized_error,
-            )
-            return (
-                repaired_sql
-                if isinstance(repaired_sql, str) and repaired_sql.strip()
-                else None
             )
         except Exception as exc:
             logger.warning("SQL self-correction attempt failed: %s", exc)
             return None
+
+        if not isinstance(repaired_sql, str) or not repaired_sql.strip():
+            return None
+        if attempted_sql is not None:
+            previous = {attempt.strip() for attempt in attempted_sql}
+            if repaired_sql.strip() in previous:
+                logger.info("Aborting SQL repair: the repaired SQL matches a previous attempt.")
+                return None
+        if self._should_abort_repair(failed_sql, repaired_sql):
+            return None
+        return repaired_sql
 
     def confirm_query(self, confirmation_token: str, user_id: Optional[int] = None) -> dict:
         """Execute a previously staged query using its single-use, non-expired token."""
@@ -392,6 +661,7 @@ class QueryService:
                 retries_used=retries_used,
                 llm_provider=llm_provider,
                 llm_model=llm_model,
+                pipeline_meta=entry.get("pipeline_meta"),
             )
             self._record_history_safe(response, status="error", user_id=user_id)
             return response
@@ -410,6 +680,9 @@ class QueryService:
             retries_used=retries_used,
             llm_provider=llm_provider,
             llm_model=llm_model,
+            pipeline_meta=entry.get("pipeline_meta"),
+            chart_spec=self._select_chart(clean_result, is_mutation=is_mutation),
+            execution_succeeded=True,
         )
         self._record_history_safe(response, status="confirmed", user_id=user_id)
         return response
@@ -481,6 +754,7 @@ class QueryService:
         retries_used: int = 0,
         llm_provider: Optional[str] = None,
         llm_model: Optional[str] = None,
+        pipeline_meta: Optional[dict[str, Any]] = None,
     ) -> str:
         token = secrets.token_urlsafe(24)
         now = time.monotonic()
@@ -495,6 +769,7 @@ class QueryService:
                 "retries_used": retries_used,
                 "llm_provider": llm_provider,
                 "llm_model": llm_model,
+                "pipeline_meta": pipeline_meta,
                 "expires_at": now + self.confirmation_ttl_seconds,
             }
         return token
@@ -560,8 +835,11 @@ class QueryService:
         retries_used: int = 0,
         llm_provider: Optional[str] = None,
         llm_model: Optional[str] = None,
+        pipeline_meta: Optional[dict[str, Any]] = None,
+        chart_spec: Optional[dict[str, Any]] = None,
+        execution_succeeded: bool = False,
     ) -> dict[str, Any]:
-        return {
+        response: dict[str, Any] = {
             "question": question,
             "sql": sql,
             "safe": safe,
@@ -578,3 +856,28 @@ class QueryService:
             "llm_provider": llm_provider,
             "llm_model": llm_model,
         }
+
+        if pipeline_meta:
+            response["route"] = pipeline_meta.get("route")
+            response["selected_tables"] = pipeline_meta.get("selected_tables")
+
+            p1 = pipeline_meta.get("p1")
+            if p1 is not None:
+                trace = compute_confidence(
+                    p1=p1,
+                    p2=pipeline_meta.get("p2"),
+                    execution_succeeded=execution_succeeded,
+                    review_skipped=bool(pipeline_meta.get("review_skipped", True)),
+                    route=pipeline_meta.get("route"),
+                    selected_tables=pipeline_meta.get("selected_tables"),
+                    repairs_used=retries_used,
+                    veto_reasons=pipeline_meta.get("veto_reasons") or [],
+                )
+                response["confidence"] = trace["score"]
+                response["confidence_label"] = trace["label"]
+                response["confidence_trace"] = trace
+
+        if chart_spec:
+            response["chart_spec"] = chart_spec
+
+        return response

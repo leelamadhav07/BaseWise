@@ -65,6 +65,9 @@ export function HitlConfirmationPanel({
         riskScore={response.risk_score}
         riskLevel={response.risk_level}
         label="Pending Mutation SQL"
+        confidence={response.confidence}
+        confidenceLabel={response.confidence_label}
+        confidenceTrace={response.confidence_trace}
       />
 
       <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">

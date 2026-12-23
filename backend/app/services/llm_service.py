@@ -134,6 +134,125 @@ def _strip_sql_fences(sql: Optional[str]) -> str:
     return cleaned_sql
 
 
+def _format_context_block(
+    conversation_context: Optional[list[dict[str, str]]],
+    max_turns: int = DEFAULT_MAX_CONTEXT_TURNS,
+) -> str:
+    """Render recent conversation turns for prompts (most recent last)."""
+    recent_turns = (conversation_context or [])[-max_turns:]
+    if not recent_turns:
+        return ""
+    lines = ["RECENT CONVERSATION CONTEXT (most recent last):"]
+    for idx, turn in enumerate(recent_turns, start=1):
+        turn_q = str(turn.get("question", "")).strip()[:300]
+        turn_sql = str(turn.get("sql", "")).strip()[:500]
+        lines.append(f"Turn {idx}:")
+        lines.append(f"- Question: {turn_q}")
+        lines.append(f"- SQL: {turn_sql}")
+    return "\n" + "\n".join(lines) + "\n"
+
+
+def _clamp_confidence(value: Any, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number != number:
+        return default
+    return max(0.0, min(1.0, number))
+
+
+def _extract_sql_statement(text: str) -> str:
+    """Best-effort SQL extraction from unstructured LLM output."""
+    match = re.search(r"(?is)\b(select|with|insert|update|delete)\b.*", text or "")
+    if not match:
+        return ""
+    sql = match.group(0).strip()
+    if "```" in sql:
+        sql = sql.split("```", 1)[0].strip()
+    return sql.strip("`").strip()
+
+
+def _parse_sql_candidate(content: Optional[str]) -> dict[str, Any]:
+    """Parse a Pass 1 response into `{sql, explanation, confidence_p1, structured}`."""
+    if not content or not str(content).strip():
+        raise ValueError("LLM returned an empty SQL response")
+
+    text = str(content).strip()
+    if text.upper().startswith("OFF_TOPIC"):
+        raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
+
+    cleaned = _strip_sql_fences(text)
+    try:
+        data = json.loads(cleaned)
+    except (json.JSONDecodeError, TypeError):
+        data = None
+
+    if isinstance(data, dict):
+        sql = data.get("sql")
+        if isinstance(sql, str) and sql.strip():
+            return {
+                "sql": _strip_sql_fences(sql),
+                "explanation": str(data.get("explanation") or "").strip(),
+                "confidence_p1": _clamp_confidence(data.get("confidence_p1"), default=0.5),
+                "structured": True,
+            }
+
+    fallback_sql = _extract_sql_statement(cleaned)
+    return {
+        "sql": fallback_sql or "SELECT 1",
+        "explanation": (
+            "Pass 1 returned unstructured output; SQL extracted heuristically."
+            if fallback_sql
+            else "Pass 1 returned unstructured output; no SQL could be extracted."
+        ),
+        "confidence_p1": 0.4,
+        "structured": False,
+    }
+
+
+def _parse_critique(content: Optional[str], fallback_sql: str) -> dict[str, Any]:
+    """Parse a Pass 2 response into `{sql, confidence_p2, issues, revised}`."""
+    def _keep(reason: str) -> dict[str, Any]:
+        return {
+            "sql": fallback_sql,
+            "confidence_p2": 0.3,
+            "issues": [reason],
+            "revised": False,
+        }
+
+    if not content or not str(content).strip():
+        return _keep("Pass 2 returned an empty response.")
+
+    try:
+        data = json.loads(_strip_sql_fences(str(content).strip()))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return _keep("Pass 2 returned malformed JSON.")
+
+    if not isinstance(data, dict):
+        return _keep("Pass 2 returned an unexpected payload.")
+
+    confidence_p2 = _clamp_confidence(data.get("confidence_p2"), default=0.3)
+    raw_issues = data.get("issues")
+    issues = [str(item) for item in raw_issues] if isinstance(raw_issues, list) else []
+
+    candidate = data.get("sql")
+    effective_sql = fallback_sql
+    revised = False
+    if isinstance(candidate, str) and candidate.strip() and confidence_p2 >= 0.6:
+        cleaned = _strip_sql_fences(candidate)
+        if cleaned and cleaned != fallback_sql.strip():
+            effective_sql = cleaned
+            revised = True
+
+    return {
+        "sql": effective_sql,
+        "confidence_p2": confidence_p2,
+        "issues": issues,
+        "revised": revised,
+    }
+
+
 def _classify_failover_error(exc: Exception) -> tuple[bool, bool]:
     """
     Determine whether an exception warrants fallback and whether it triggers cooldown.
@@ -395,6 +514,100 @@ RULES:
             user_prompt=prompt,
         )
         return _strip_sql_fences(content)
+
+    def generate_sql_candidate(
+        self,
+        question: str,
+        schema: Any,
+        conversation_context: Optional[list[dict[str, str]]] = None,
+        dialect: str = "postgres",
+    ) -> dict:
+        """Pass 1: generate SQL with an explanation and self-reported confidence."""
+        if _is_ddl_intent(question):
+            raise ValueError(DDL_ERROR_MESSAGE)
+
+        if _is_conversational_filler(question):
+            raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
+
+        context_block = _format_context_block(conversation_context)
+
+        prompt = f"""
+You are the SQL generation engine for Basewise.
+
+Convert the user's natural-language request into a single {dialect} SQL statement.
+
+DATABASE SCHEMA:
+{schema}
+{context_block}
+USER QUESTION:
+{question}
+
+RULES:
+1. Use ONLY tables and columns present in the provided schema.
+2. Never invent tables or columns.
+3. Generate one PostgreSQL-compatible statement for SELECT, INSERT, UPDATE, or DELETE requests.
+4. Do not execute the query and do not modify the database schema.
+5. Never use DDL or privilege statements (DROP, ALTER, CREATE, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+6. For INSERT, UPDATE, and DELETE include RETURNING * where appropriate.
+7. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE.
+8. If the question cannot be answered with the provided schema, return SELECT 1 and explain why.
+
+Return ONLY a JSON object with exactly these keys:
+{{"sql": "<one SQL statement>", "explanation": "<short reason why this SQL answers the question>", "confidence_p1": <number between 0.0 and 1.0>}}
+"""
+        content, _, _ = self._call_with_fallback(
+            system_prompt=(
+                "You generate safe, valid PostgreSQL SQL and report calibrated confidence as strict JSON."
+            ),
+            user_prompt=prompt,
+        )
+        return _parse_sql_candidate(content)
+
+    def critique_sql(
+        self,
+        question: str,
+        sql: str,
+        schema: Any,
+        conversation_context: Optional[list[dict[str, str]]] = None,
+    ) -> dict:
+        """Pass 2: review Pass 1 SQL without any database data rows."""
+        context_block = _format_context_block(conversation_context)
+
+        prompt = f"""
+You are the SQL self-critique reviewer for Basewise.
+
+Review the candidate PostgreSQL SQL below WITHOUT executing it. No database rows are provided.
+
+USER QUESTION:
+{question}
+{context_block}
+DATABASE SCHEMA:
+{schema}
+
+CANDIDATE SQL (Pass 1):
+{sql}
+
+CHECK:
+1. Joins use valid keys and the correct relationship direction.
+2. Selected columns exist and actually answer the question.
+3. Filters and WHERE conditions match the question.
+4. Aggregations and GROUP BY are correct.
+
+RULES:
+- Use ONLY tables and columns present in the schema.
+- Do not invent identifiers.
+- Keep the statement read-only or a guarded INSERT/UPDATE/DELETE (specific WHERE for UPDATE/DELETE).
+- If you cannot verify correctness, keep the candidate SQL unchanged and lower confidence_p2.
+- Return ONLY a JSON object with exactly these keys:
+{{"sql": "<revised or unchanged SQL>", "confidence_p2": <number between 0.0 and 1.0>, "issues": ["<issue>"]}}
+"""
+        content, _, _ = self._call_with_fallback(
+            system_prompt=(
+                "You rigorously review SQL for correctness against a schema and report calibrated confidence as strict JSON."
+            ),
+            user_prompt=prompt,
+        )
+        return _parse_critique(content, fallback_sql=sql)
 
     def generate_answer(
         self,

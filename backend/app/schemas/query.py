@@ -49,5 +49,11 @@ class QueryResponse(BaseModel):
     retries_used: int = 0
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
+    route: Optional[str] = None
+    selected_tables: Optional[list[str]] = None
+    confidence: Optional[float] = None
+    confidence_label: Optional[str] = None
+    confidence_trace: Optional[dict[str, Any]] = None
+    chart_spec: Optional[dict[str, Any]] = None
 
     model_config = ConfigDict(populate_by_name=True)

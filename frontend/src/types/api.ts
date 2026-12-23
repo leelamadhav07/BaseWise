@@ -87,6 +87,32 @@ export interface ConfirmQueryRequest {
 
 export type RiskLevel = "low" | "medium" | "high" | "blocked";
 
+export type ConfidenceLabel = "high" | "medium" | "low";
+
+export interface ConfidenceTrace {
+  p1: number;
+  p2?: number | null;
+  e: number;
+  score: number;
+  label: ConfidenceLabel;
+  weights: Record<string, number>;
+  route?: string | null;
+  review_skipped: boolean;
+  selected_tables: string[];
+  repairs_used: number;
+  veto_reasons: string[];
+}
+
+export type ChartType = "bar" | "line" | "scatter";
+
+export interface ChartSpec {
+  type: ChartType;
+  x_key: string;
+  y_keys: string[];
+  title: string;
+  truncated: boolean;
+}
+
 export interface QueryExecutionResult {
   columns: string[];
   rows: unknown[][];
@@ -113,6 +139,12 @@ export interface QueryResponse {
   retries_used: number;
   llm_provider?: string;
   llm_model?: string;
+  route?: string;
+  selected_tables?: string[];
+  confidence?: number;
+  confidence_label?: ConfidenceLabel;
+  confidence_trace?: ConfidenceTrace;
+  chart_spec?: ChartSpec;
 }
 
 export type HistoryStatus =

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { Check, Copy, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Check, ChevronDown, Copy, Gauge, ShieldAlert, ShieldCheck } from "lucide-react";
+import type { ConfidenceTrace } from "../types/api";
 
 const SQL_KEYWORDS = new Set([
   "SELECT",
@@ -107,12 +108,40 @@ function getRiskBadgeStyle(riskLevel?: string | null, safe?: boolean): string {
   return "border-emerald-500/30 bg-emerald-500/10 text-emerald-300";
 }
 
+function getConfidencePillStyle(label?: string | null): string {
+  if (label === "high") {
+    return "border-[#00BBCB]/40 bg-[#00BBCB]/10 text-[#5EEAD4]";
+  }
+  if (label === "medium") {
+    return "border-amber-500/30 bg-amber-500/10 text-amber-300";
+  }
+  return "border-rose-500/30 bg-rose-500/10 text-rose-300";
+}
+
+function formatTraceNumber(value?: number | null): string {
+  return value === null || value === undefined ? "—" : value.toFixed(2);
+}
+
+function TraceItem({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex min-w-0 items-baseline gap-2">
+      <span className="shrink-0 text-slate-500">{label}</span>
+      <span className="truncate text-slate-200" title={value}>
+        {value}
+      </span>
+    </div>
+  );
+}
+
 interface SqlCodeViewerProps {
   sql: string;
   safe?: boolean;
   riskScore?: number | null;
   riskLevel?: string | null;
   label?: string;
+  confidence?: number | null;
+  confidenceLabel?: string | null;
+  confidenceTrace?: ConfidenceTrace | null;
 }
 
 export function SqlCodeViewer({
@@ -121,8 +150,12 @@ export function SqlCodeViewer({
   riskScore,
   riskLevel,
   label = "Generated SQL",
+  confidence,
+  confidenceLabel,
+  confidenceTrace,
 }: SqlCodeViewerProps) {
   const [copied, setCopied] = useState(false);
+  const [traceOpen, setTraceOpen] = useState(false);
   const tokenizedLines = useMemo(
     () => sql.split("\n").map((line) => tokenizeLine(line)),
     [sql],
@@ -160,6 +193,26 @@ export function SqlCodeViewer({
               </span>
             </span>
           )}
+          {confidenceLabel && confidence !== undefined && confidence !== null && (
+            <button
+              type="button"
+              onClick={() => setTraceOpen((open) => !open)}
+              aria-expanded={traceOpen}
+              disabled={!confidenceTrace}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[12px] font-medium tabular-nums transition disabled:cursor-default ${getConfidencePillStyle(confidenceLabel)}`}
+            >
+              <Gauge className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>
+                {confidence.toFixed(2)} · {confidenceLabel}
+              </span>
+              {confidenceTrace && (
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${traceOpen ? "rotate-180" : ""}`}
+                  strokeWidth={2}
+                />
+              )}
+            </button>
+          )}
         </div>
 
         <button
@@ -180,6 +233,40 @@ export function SqlCodeViewer({
           )}
         </button>
       </div>
+
+      {traceOpen && confidenceTrace && (
+        <div className="border-b border-white/10 bg-[#1D2027] px-4 py-3">
+          <div className="grid grid-cols-2 gap-x-6 gap-y-2 font-mono text-[12px] sm:grid-cols-3 lg:grid-cols-4">
+            <TraceItem label="route" value={confidenceTrace.route || "—"} />
+            <TraceItem
+              label="selected_tables"
+              value={confidenceTrace.selected_tables.join(", ") || "—"}
+            />
+            <TraceItem label="p1" value={formatTraceNumber(confidenceTrace.p1)} />
+            <TraceItem
+              label="p2"
+              value={
+                confidenceTrace.review_skipped
+                  ? "skipped"
+                  : formatTraceNumber(confidenceTrace.p2)
+              }
+            />
+            <TraceItem label="e" value={formatTraceNumber(confidenceTrace.e)} />
+            <TraceItem
+              label="review_skipped"
+              value={String(confidenceTrace.review_skipped)}
+            />
+            <TraceItem label="repairs_used" value={String(confidenceTrace.repairs_used)} />
+          </div>
+          {confidenceTrace.veto_reasons.length > 0 && (
+            <ul className="mt-2.5 list-disc space-y-1 pl-5 font-mono text-[12px] text-amber-300/90">
+              {confidenceTrace.veto_reasons.map((reason, index) => (
+                <li key={index}>{reason}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       <div className="overflow-x-auto p-4 font-mono text-[13px] leading-6 text-slate-100">
         <table className="w-full border-collapse">

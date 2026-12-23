@@ -9,7 +9,7 @@ import psycopg2
 from psycopg2._range import Range
 
 
-DEFAULT_MAX_ROWS = 1000
+DEFAULT_MAX_ROWS = 100
 DEFAULT_STATEMENT_TIMEOUT_MS = 10000
 
 

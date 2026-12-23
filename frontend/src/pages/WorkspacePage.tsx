@@ -6,6 +6,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type ReactElement,
 } from "react";
 import { useLocation, useOutletContext } from "react-router-dom";
 import {
@@ -18,11 +19,14 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Table2,
+  TrendingUp,
 } from "lucide-react";
 import { ApiError } from "../api/client";
 import { getDatabaseStatus } from "../api/database";
 import { confirmPendingQuery, executeNaturalQuery } from "../api/query";
 import { HitlConfirmationPanel } from "../components/HitlConfirmationPanel";
+import { ResultChart } from "../components/ResultChart";
 import { ResultsDataGrid } from "../components/ResultsDataGrid";
 import { SqlCodeViewer } from "../components/SqlCodeViewer";
 import type { WorkbenchOutletContext } from "../components/WorkbenchLayout";
@@ -40,11 +44,11 @@ function formatProviderName(provider?: string): string {
  * Parses **bold**, bullet points (- / *), and numbered lists (1. / 2. / 3.)
  * into properly aligned React JSX.
  */
-function renderAnswerSummary(answer: string): JSX.Element {
+function renderAnswerSummary(answer: string): ReactElement {
   const lines = answer.split("\n");
-  const nodes: JSX.Element[] = [];
+  const nodes: ReactElement[] = [];
   let currentList: "ul" | "ol" | null = null;
-  let listItems: JSX.Element[] = [];
+  let listItems: ReactElement[] = [];
 
   const flushList = () => {
     if (!currentList || listItems.length === 0) return;
@@ -73,7 +77,7 @@ function renderAnswerSummary(answer: string): JSX.Element {
       // Flush any pending intro paragraph before starting a list.
       flushList();
       currentList = bulletMatch ? "ul" : "ol";
-      const content = (bulletMatch ? bulletMatch[1] : numberMatch[1])!.trim();
+      const content = (bulletMatch?.[1] ?? numberMatch?.[1] ?? "").trim();
       listItems.push(
         <li key={nodes.length + listItems.length} className="mb-1">
           {renderInlineBold(content)}
@@ -100,9 +104,9 @@ function renderAnswerSummary(answer: string): JSX.Element {
 /**
  * Render inline **bold** markdown into <strong> elements without dangerouslySetInnerHTML.
  */
-function renderInlineBold(text: string): (string | JSX.Element)[] {
+function renderInlineBold(text: string): (string | ReactElement)[] {
   const parts = text.split(/\*\*(.+?)\*\*/);
-  const nodes: (string | JSX.Element)[] = [];
+  const nodes: (string | ReactElement)[] = [];
   parts.forEach((part, idx) => {
     if (part.length === 0) return;
     if (idx % 2 === 1) {
@@ -135,6 +139,7 @@ export function WorkspacePage() {
   const [isConfirming, setIsConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [response, setResponse] = useState<QueryResponse | null>(null);
+  const [resultsView, setResultsView] = useState<"table" | "chart">("table");
 
   const syncTextareaHeight = useCallback(() => {
     const el = textareaRef.current;
@@ -162,6 +167,7 @@ export function WorkspacePage() {
         setResponse(state.rerunResponse);
         setQuestion(state.rerunResponse.question);
         setError(null);
+        setResultsView("table");
       }
       window.history.replaceState({}, document.title);
     }
@@ -241,6 +247,7 @@ export function WorkspacePage() {
       // previous ANSWER SUMMARY / Generated SQL / QUERY RESULTS never linger
       // beneath a new Request Failed banner.
       setResponse(null);
+      setResultsView("table");
       setIsRunning(true);
       try {
         const res = await executeNaturalQuery({
@@ -286,6 +293,7 @@ export function WorkspacePage() {
         confirmation_token: response.confirmation_token,
       });
       setResponse(confirmed);
+      setResultsView("table");
     } catch (err) {
       setResponse(null);
       if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
@@ -547,11 +555,55 @@ export function WorkspacePage() {
                   safe={response.safe}
                   riskScore={response.risk_score}
                   riskLevel={response.risk_level}
+                  confidence={response.confidence}
+                  confidenceLabel={response.confidence_label}
+                  confidenceTrace={response.confidence_trace}
                 />
               )}
 
-              {/* Results Grid */}
-              {response.result && <ResultsDataGrid result={response.result} />}
+              {/* Results View Toggle + Chart / Table */}
+              {response.result && (
+                <div className="space-y-3">
+                  {response.chart_spec && (
+                    <div className="flex justify-end">
+                      <div className="inline-flex items-center rounded-full border border-[#E5E5E5] bg-[#FBFBFB] p-0.5 font-mono text-[12px] font-medium">
+                        <button
+                          type="button"
+                          onClick={() => setResultsView("table")}
+                          aria-pressed={resultsView === "table"}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors ${
+                            resultsView === "table"
+                              ? "bg-[#151515] text-white shadow-sm"
+                              : "text-[#646567] hover:text-[#151515]"
+                          }`}
+                        >
+                          <Table2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          <span>Table View</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setResultsView("chart")}
+                          aria-pressed={resultsView === "chart"}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors ${
+                            resultsView === "chart"
+                              ? "bg-[#00BBCB] text-white shadow-sm"
+                              : "text-[#646567] hover:text-[#151515]"
+                          }`}
+                        >
+                          <TrendingUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          <span>Chart View</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {response.chart_spec && resultsView === "chart" ? (
+                    <ResultChart spec={response.chart_spec} result={response.result} />
+                  ) : (
+                    <ResultsDataGrid result={response.result} />
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
