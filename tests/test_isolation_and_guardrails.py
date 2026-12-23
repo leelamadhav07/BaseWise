@@ -287,8 +287,8 @@ def test_ddl_prompts_return_blocked_ddl_message(client, monkeypatch, tmp_path):
     mock_llm.generate_sql.assert_not_called()
 
 
-def test_off_topic_prompt_still_returns_off_topic_message(client, monkeypatch, tmp_path):
-    """Non-DDL off-topic prompts (e.g. "Write a poem") still get the off-topic message."""
+def test_greeting_returns_database_scoped_assistant_reply(client, monkeypatch, tmp_path):
+    """Greetings get a DB-scoped assistant reply and never execute SQL."""
     db_file = tmp_path / "offtopic2.db"
     auth_svc = AuthService(db_path=db_file)
     history_svc = HistoryService(db_path=db_file)
@@ -323,8 +323,11 @@ def test_off_topic_prompt_still_returns_off_topic_message(client, monkeypatch, t
     )
 
     resp = client.post("/query/", headers=headers, json={"question": "hello"})
-    assert resp.status_code == 400
-    assert "doesn't appear to be a database query" in resp.json()["detail"]
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["safe"] is True
+    assert payload["route"] == "conversational"
+    assert "books" in payload["answer"]
     mock_exec.execute.assert_not_called()
 
 
@@ -387,7 +390,7 @@ def test_unreachable_ipv6_db_returns_sanitized_session_pooler_message(client, mo
     assert "OperationalError" not in detail
 
 
-def test_off_topic_prompt_rejected_with_400_and_not_logged(client, monkeypatch, tmp_path):
+def test_conversational_prompt_not_logged_in_history(client, monkeypatch, tmp_path):
     db_file = tmp_path / "offtopic.db"
     auth_svc = AuthService(db_path=db_file)
     history_svc = HistoryService(db_path=db_file)
@@ -422,8 +425,8 @@ def test_off_topic_prompt_rejected_with_400_and_not_logged(client, monkeypatch, 
     )
 
     resp = client.post("/query/", headers=headers, json={"question": "hai"})
-    assert resp.status_code == 400
-    assert "doesn't appear to be a database query" in resp.json()["detail"]
+    assert resp.status_code == 200
+    assert resp.json()["route"] == "conversational"
     mock_exec.execute.assert_not_called()
     assert client.get("/history/", headers=headers).json()["total"] == 0
 

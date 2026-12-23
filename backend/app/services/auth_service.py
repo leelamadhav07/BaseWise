@@ -4,12 +4,17 @@ import logging
 import os
 from pathlib import Path
 import secrets
-import sqlite3
 import threading
 from typing import Any, Optional, Union
 
 import jwt
 from pwdlib import PasswordHash
+
+from app.core.app_state_db import (
+    AppStateDatabase,
+    AppStateIntegrityError,
+    resolve_app_state_database,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -90,8 +95,66 @@ def _resolve_jwt_secret(explicit_secret: Optional[str] = None) -> str:
     return secret
 
 
+def auth_schema_statements(is_postgres: bool) -> list[str]:
+    """Return dialect-specific DDL for the users and refresh_tokens tables."""
+    if is_postgres:
+        return [
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id BIGSERIAL PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                full_name TEXT NOT NULL,
+                hashed_password TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'analyst',
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS refresh_tokens (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash TEXT UNIQUE NOT NULL,
+                family_id TEXT NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                revoked BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """,
+        ]
+    return [
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT UNIQUE NOT NULL,
+            full_name TEXT NOT NULL,
+            hashed_password TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'analyst',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS refresh_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT UNIQUE NOT NULL,
+            family_id TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            revoked INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        """,
+    ]
+
+
 class AuthService:
-    """Thread-safe SQLite user & refresh-token repository with Argon2id and PyJWT."""
+    """Thread-safe user & refresh-token repository with Argon2id and PyJWT.
+
+    Uses PostgreSQL when APP_DATABASE_URL is configured, otherwise SQLite.
+    """
 
     def __init__(
         self,
@@ -100,9 +163,14 @@ class AuthService:
         access_token_expire_minutes: Optional[int] = None,
         refresh_token_expire_days: Optional[int] = None,
     ):
+        explicit_sqlite = db_path is not None
         env_path = os.getenv("AUTH_DB_PATH") or os.getenv("HISTORY_DB_PATH")
         resolved = db_path if db_path is not None else (env_path or DEFAULT_AUTH_DB_PATH)
         self.db_path = Path(resolved)
+        self._app_db: AppStateDatabase = resolve_app_state_database(
+            self.db_path,
+            explicit_sqlite=explicit_sqlite,
+        )
         self.secret_key = _resolve_jwt_secret(secret_key)
         self.access_token_expire_minutes = (
             access_token_expire_minutes
@@ -117,63 +185,26 @@ class AuthService:
         self._lock = threading.Lock()
         self._ensure_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(
-            str(self.db_path),
-            timeout=5.0,
-            check_same_thread=False,
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+    def _connect(self) -> Any:
+        return self._app_db.connect()
 
     def _ensure_schema(self) -> None:
+        statements = auth_schema_statements(self._app_db.is_postgres) + [
+            """
+            CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id
+            ON refresh_tokens (user_id);
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family_id
+            ON refresh_tokens (family_id);
+            """,
+        ]
         with self._lock:
             conn = self._connect()
             try:
                 with conn:
-                    conn.execute(
-                        """
-                        CREATE TABLE IF NOT EXISTS users (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            email TEXT UNIQUE NOT NULL,
-                            full_name TEXT NOT NULL,
-                            hashed_password TEXT NOT NULL,
-                            role TEXT NOT NULL DEFAULT 'analyst',
-                            is_active INTEGER NOT NULL DEFAULT 1,
-                            created_at TEXT NOT NULL,
-                            updated_at TEXT NOT NULL
-                        );
-                        """
-                    )
-                    conn.execute(
-                        """
-                        CREATE TABLE IF NOT EXISTS refresh_tokens (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                            token_hash TEXT UNIQUE NOT NULL,
-                            family_id TEXT NOT NULL,
-                            expires_at TEXT NOT NULL,
-                            revoked INTEGER NOT NULL DEFAULT 0,
-                            created_at TEXT NOT NULL
-                        );
-                        """
-                    )
-                    conn.execute(
-                        """
-                        CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id
-                        ON refresh_tokens (user_id);
-                        """
-                    )
-                    conn.execute(
-                        """
-                        CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family_id
-                        ON refresh_tokens (family_id);
-                        """
-                    )
+                    for statement in statements:
+                        conn.execute(statement)
             finally:
                 conn.close()
 
@@ -196,34 +227,43 @@ class AuthService:
         hashed_pw = _password_hasher.hash(password)
         now_iso = datetime.now(timezone.utc).isoformat()
 
+        insert_sql = """
+            INSERT INTO users (
+                email,
+                full_name,
+                hashed_password,
+                role,
+                is_active,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """
+        if self._app_db.is_postgres:
+            insert_sql += " RETURNING id;"
+
         with self._lock:
             conn = self._connect()
             try:
                 try:
                     with conn:
                         cursor = conn.execute(
-                            """
-                            INSERT INTO users (
-                                email,
-                                full_name,
-                                hashed_password,
-                                role,
-                                is_active,
-                                created_at,
-                                updated_at
-                            ) VALUES (?, ?, ?, ?, 1, ?, ?);
-                            """,
+                            insert_sql,
                             (
                                 normalized_email,
                                 clean_name,
                                 hashed_pw,
                                 role,
+                                True,
                                 now_iso,
                                 now_iso,
                             ),
                         )
-                        user_id = int(cursor.lastrowid)
-                except sqlite3.IntegrityError as exc:
+                        if self._app_db.is_postgres:
+                            inserted = cursor.fetchone()
+                            user_id = int(inserted["id"])
+                        else:
+                            user_id = int(cursor.lastrowid)
+                except AppStateIntegrityError as exc:
                     raise DuplicateEmailError("An account with this email already exists.") from exc
 
                 row = conn.execute(
@@ -278,7 +318,7 @@ class AuthService:
                 with conn:
                     cursor = conn.execute(
                         "UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?;",
-                        (1 if is_active else 0, now_iso, user_id),
+                        (bool(is_active), now_iso, user_id),
                     )
                     return cursor.rowcount > 0
             finally:
@@ -344,9 +384,9 @@ class AuthService:
                             expires_at,
                             revoked,
                             created_at
-                        ) VALUES (?, ?, ?, ?, 0, ?);
+                        ) VALUES (?, ?, ?, ?, ?, ?);
                         """,
-                        (user["id"], token_hash, family, expires_at, created_at),
+                        (user["id"], token_hash, family, expires_at, False, created_at),
                     )
             finally:
                 conn.close()
@@ -384,8 +424,8 @@ class AuthService:
                 if bool(token_row["revoked"]):
                     with conn:
                         conn.execute(
-                            "UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?;",
-                            (family_id,),
+                            "UPDATE refresh_tokens SET revoked = ? WHERE family_id = ?;",
+                            (True, family_id),
                         )
                     raise InvalidTokenError("Refresh token reuse detected; session revoked.")
 
@@ -393,8 +433,8 @@ class AuthService:
                 if expires_at <= now:
                     with conn:
                         conn.execute(
-                            "UPDATE refresh_tokens SET revoked = 1 WHERE id = ?;",
-                            (token_row["id"],),
+                            "UPDATE refresh_tokens SET revoked = ? WHERE id = ?;",
+                            (True, token_row["id"]),
                         )
                     raise InvalidTokenError("Refresh token has expired.")
 
@@ -405,8 +445,8 @@ class AuthService:
                 if user_row is None:
                     with conn:
                         conn.execute(
-                            "UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?;",
-                            (family_id,),
+                            "UPDATE refresh_tokens SET revoked = ? WHERE family_id = ?;",
+                            (True, family_id),
                         )
                     raise InvalidTokenError("User account not found.")
 
@@ -414,8 +454,8 @@ class AuthService:
                 if not user["is_active"]:
                     with conn:
                         conn.execute(
-                            "UPDATE refresh_tokens SET revoked = 1 WHERE family_id = ?;",
-                            (family_id,),
+                            "UPDATE refresh_tokens SET revoked = ? WHERE family_id = ?;",
+                            (True, family_id),
                         )
                     raise InactiveUserError("User account is inactive.")
 
@@ -439,9 +479,9 @@ class AuthService:
                             expires_at,
                             revoked,
                             created_at
-                        ) VALUES (?, ?, ?, ?, 0, ?);
+                        ) VALUES (?, ?, ?, ?, ?, ?);
                         """,
-                        (user["id"], new_token_hash, family_id, new_expires_at, now_iso),
+                        (user["id"], new_token_hash, family_id, new_expires_at, False, now_iso),
                     )
             finally:
                 conn.close()
@@ -468,8 +508,8 @@ class AuthService:
                 ).fetchone()
                 with conn:
                     conn.execute(
-                        "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?;",
-                        (token_hash,),
+                        "UPDATE refresh_tokens SET revoked = ? WHERE token_hash = ?;",
+                        (True, token_hash),
                     )
                 return int(row["user_id"]) if row is not None else None
             finally:
@@ -504,14 +544,14 @@ class AuthService:
                         (new_hash, now_iso, user_id),
                     )
                     conn.execute(
-                        "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?;",
-                        (user_id,),
+                        "UPDATE refresh_tokens SET revoked = ? WHERE user_id = ?;",
+                        (True, user_id),
                     )
             finally:
                 conn.close()
 
     @staticmethod
-    def _row_to_user(row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_user(row: Any) -> dict[str, Any]:
         return {
             "id": row["id"],
             "email": row["email"],

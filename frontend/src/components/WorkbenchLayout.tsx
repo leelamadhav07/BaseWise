@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Database,
   History,
+  Loader2,
   LogOut,
   Menu,
   PanelLeftClose,
@@ -13,19 +14,13 @@ import {
   X,
 } from "lucide-react";
 import { ApiError } from "../api/client";
-import { disconnectDatabase, getDatabaseStatus } from "../api/database";
-import { fetchSchema, refreshSchema } from "../api/schema";
 import { useAuth } from "../context/AuthContext";
-import type { SchemaResponse } from "../types/api";
+import { useDatabase } from "../context/DatabaseContext";
 import { BrandMark } from "./BrandMark";
 import { ConnectDatabaseModal } from "./ConnectDatabaseModal";
 import { SchemaExplorer } from "./SchemaExplorer";
 
 export interface WorkbenchOutletContext {
-  schema: SchemaResponse | null;
-  setSchema: (schema: SchemaResponse | null) => void;
-  isConnected: boolean;
-  setIsConnected: (connected: boolean) => void;
   pendingInsert: { text: string; seq: number } | null;
   clearPendingInsert: () => void;
   openConnectModal: () => void;
@@ -52,20 +47,33 @@ function WorkbenchShell() {
   const location = useLocation();
   const userMenuRef = useRef<HTMLDivElement | null>(null);
 
+  const {
+    isConnected,
+    isChecking,
+    connectionMeta,
+    schema,
+    schemaLoading,
+    refreshStatus,
+    refreshSchema,
+    disconnect,
+  } = useDatabase();
+
   const [mobileOpen, setMobileOpen] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
-  const [isConnected, setIsConnected] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string>("Not connected");
   const [disconnecting, setDisconnecting] = useState(false);
-  const [schema, setSchema] = useState<SchemaResponse | null>(null);
-  const [schemaLoading, setSchemaLoading] = useState(true);
   const [schemaRefreshing, setSchemaRefreshing] = useState(false);
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const [pendingInsert, setPendingInsert] = useState<{ text: string; seq: number } | null>(
     null,
   );
+
+  const statusMessage = isConnected
+    ? `Connected to ${connectionMeta?.database ?? connectionMeta?.host ?? "PostgreSQL"}`
+    : isChecking
+      ? "Checking database connection"
+      : "Not connected";
 
   const isWorkspaceRoute = location.pathname === "/workspace";
 
@@ -87,104 +95,35 @@ function WorkbenchShell() {
     };
   }, [userMenuOpen]);
 
-  const loadDatabaseAndSchema = useCallback(async () => {
-    setSchemaLoading(true);
-    setSchemaError(null);
-    try {
-      const status = await getDatabaseStatus();
-      setIsConnected(status.connected);
-      setStatusMessage(status.message || (status.connected ? "Connected" : "Not connected"));
-
-      if (status.connected) {
-        try {
-          const loadedSchema = await fetchSchema();
-          setSchema(loadedSchema);
-        } catch (err) {
-          if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
-            setIsConnected(false);
-            setSchema(null);
-            setStatusMessage("Not connected");
-          } else {
-            setSchema(null);
-            throw err;
-          }
-        }
-      } else {
-        setSchema(null);
-      }
-    } catch (err) {
-      setIsConnected(false);
-      setStatusMessage("Not connected");
-      setSchema(null);
-      setSchemaError(
-        err instanceof ApiError ? err.message : "Unable to load database status.",
-      );
-    } finally {
-      setSchemaLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadDatabaseAndSchema();
-  }, [loadDatabaseAndSchema]);
-
   const handleRefreshSchema = useCallback(async () => {
     setSchemaRefreshing(true);
     setSchemaError(null);
     try {
-      const fresh = await refreshSchema();
-      setSchema(fresh);
-      const status = await getDatabaseStatus();
-      setIsConnected(status.connected);
-      setStatusMessage(status.message || (status.connected ? "Connected" : "Not connected"));
+      await refreshSchema();
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
-        setIsConnected(false);
-        setSchema(null);
-        setSchemaError("Database connection lost. Please reconnect.");
-      } else {
-        setSchemaError(
-          err instanceof ApiError ? err.message : "Failed to refresh schema.",
-        );
-      }
+      setSchemaError(err instanceof ApiError ? err.message : "Failed to refresh schema.");
     } finally {
       setSchemaRefreshing(false);
     }
-  }, []);
+  }, [refreshSchema]);
 
   const handleConnected = useCallback(async () => {
-    setIsConnected(true);
-    setStatusMessage("Postgres Connected");
     setSchemaError(null);
-    setSchemaRefreshing(true);
-    try {
-      const fresh = await refreshSchema();
-      setSchema(fresh);
-      const status = await getDatabaseStatus();
-      setStatusMessage(status.message || "Postgres Connected");
-    } catch (err) {
-      setSchemaError(
-        err instanceof ApiError ? err.message : "Connected, but failed to load schema.",
-      );
-    } finally {
-      setSchemaRefreshing(false);
-    }
-  }, []);
+    await refreshStatus();
+  }, [refreshStatus]);
 
-  const handleDisconnected = useCallback(() => {
-    setIsConnected(false);
-    setStatusMessage("Not connected");
-    setSchema(null);
-    setSchemaError(null);
+  const handleDisconnected = useCallback(async () => {
     setPendingInsert(null);
-  }, []);
+    setSchemaError(null);
+    await refreshStatus();
+  }, [refreshStatus]);
 
   const handleQuickDisconnect = useCallback(async () => {
     if (disconnecting) return;
     setDisconnecting(true);
     try {
-      await disconnectDatabase();
-      handleDisconnected();
+      await disconnect();
+      setPendingInsert(null);
     } catch (err) {
       setSchemaError(
         err instanceof ApiError ? err.message : "Failed to disconnect database.",
@@ -192,13 +131,10 @@ function WorkbenchShell() {
     } finally {
       setDisconnecting(false);
     }
-  }, [disconnecting, handleDisconnected]);
+  }, [disconnecting, disconnect]);
 
   const handleLogout = useCallback(async () => {
     setUserMenuOpen(false);
-    setIsConnected(false);
-    setStatusMessage("Not connected");
-    setSchema(null);
     setSchemaError(null);
     setPendingInsert(null);
     await logout();
@@ -312,32 +248,53 @@ function WorkbenchShell() {
               className="hidden items-center gap-2 rounded-full border border-[#E5E5E5] bg-[#F4F7F7] px-3 py-1 text-[12px] font-medium text-[#151515] sm:inline-flex"
             >
               <span className="relative flex h-2 w-2">
-                {isConnected && (
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00BBCB] opacity-70" />
+                {(isConnected || isChecking) && (
+                  <span
+                    className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-70 ${
+                      isConnected ? "bg-[#00BBCB]" : "bg-[#F59E0B]"
+                    }`}
+                  />
                 )}
                 <span
                   className={`relative inline-flex h-2 w-2 rounded-full ${
-                    isConnected ? "bg-[#00BBCB]" : "bg-[#DBDBDB]"
+                    isConnected
+                      ? "bg-[#00BBCB]"
+                      : isChecking
+                        ? "bg-[#F59E0B]"
+                        : "bg-[#DBDBDB]"
                   }`}
                 />
               </span>
-              <span>{isConnected ? "Postgres Connected" : "Not Connected"}</span>
+              <span className="max-w-[160px] truncate">
+                {isConnected
+                  ? connectionMeta?.database ?? "Postgres Connected"
+                  : isChecking
+                    ? "Checking..."
+                    : "Not Connected"}
+              </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setConnectModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-[13px] ${
-                isConnected
-                  ? "btn-prisma-secondary rounded-full"
-                  : "btn-prisma-primary rounded-full shadow-[0_6px_18px_-6px_rgba(245,158,11,0.35)]"
-              }`}
-            >
-              <Database className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span className="hidden md:inline">
-                {isConnected ? "Manage DB" : "Connect Database"}
+            {isChecking && !isConnected ? (
+              <span className="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-[#E5E5E5] bg-[#F4F7F7] px-4 py-1.5 text-[13px] font-medium text-[#646567]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
+                <span>Checking connection...</span>
               </span>
-            </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConnectModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-[13px] ${
+                  isConnected
+                    ? "btn-prisma-secondary rounded-full"
+                    : "btn-prisma-primary rounded-full shadow-[0_6px_18px_-6px_rgba(245,158,11,0.35)]"
+                }`}
+              >
+                <Database className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span className="hidden md:inline">
+                  {isConnected ? "Manage DB" : "Connect Database"}
+                </span>
+              </button>
+            )}
 
             {isConnected && (
               <button
@@ -476,10 +433,6 @@ function WorkbenchShell() {
             <Outlet
               context={
                 {
-                  schema,
-                  setSchema,
-                  isConnected,
-                  setIsConnected,
                   pendingInsert,
                   clearPendingInsert,
                   openConnectModal: () => setConnectModalOpen(true),

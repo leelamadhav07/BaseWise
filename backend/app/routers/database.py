@@ -89,6 +89,8 @@ def database_status(
     return DatabaseStatusResponse(
         connected=connected,
         message="Database connected" if connected else "Database is not connected",
+        host=status.get("host"),
+        database=status.get("database"),
     )
 
 

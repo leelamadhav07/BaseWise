@@ -4,10 +4,10 @@ import io
 import json
 import os
 from pathlib import Path
-import sqlite3
 import threading
 from typing import Any, Literal, Optional, Union
 
+from app.core.app_state_db import AppStateDatabase, resolve_app_state_database
 from app.services.llm_service import (
     DEFAULT_MAX_CELL_CHARS,
     DEFAULT_MAX_PREVIEW_ROWS,
@@ -18,6 +18,55 @@ from app.services.llm_service import (
 DEFAULT_HISTORY_DB_PATH = (
     Path(__file__).resolve().parents[2] / "data" / "basewise_history.db"
 )
+
+
+def history_schema_statements(is_postgres: bool) -> list[str]:
+    """Return dialect-specific DDL for the query_history table."""
+    if is_postgres:
+        return [
+            """
+            CREATE TABLE IF NOT EXISTS query_history (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT,
+                question TEXT NOT NULL,
+                sql TEXT,
+                safe BOOLEAN NOT NULL,
+                status TEXT NOT NULL,
+                risk_score INTEGER,
+                risk_level TEXT,
+                row_count INTEGER,
+                rows_affected INTEGER,
+                execution_time_ms DOUBLE PRECISION,
+                retries_used INTEGER NOT NULL DEFAULT 0,
+                answer TEXT,
+                message TEXT,
+                result_preview_json TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        ]
+    return [
+        """
+        CREATE TABLE IF NOT EXISTS query_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            question TEXT NOT NULL,
+            sql TEXT,
+            safe INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            risk_score INTEGER,
+            risk_level TEXT,
+            row_count INTEGER,
+            rows_affected INTEGER,
+            execution_time_ms REAL,
+            retries_used INTEGER NOT NULL DEFAULT 0,
+            answer TEXT,
+            message TEXT,
+            result_preview_json TEXT,
+            created_at TEXT NOT NULL
+        );
+        """
+    ]
 
 
 def _escape_like(value: str) -> str:
@@ -63,58 +112,47 @@ def _build_capped_preview_json(result: Optional[dict[str, Any]]) -> Optional[str
 
 
 class HistoryService:
-    """Thread-safe SQLite repository for persisted Basewise query history."""
+    """Thread-safe repository for persisted Basewise query history.
+
+    Uses PostgreSQL when APP_DATABASE_URL is configured, otherwise SQLite.
+    """
 
     def __init__(self, db_path: Optional[Union[str, Path]] = None):
+        explicit_sqlite = db_path is not None
         env_path = os.getenv("HISTORY_DB_PATH")
         resolved = db_path if db_path is not None else (env_path or DEFAULT_HISTORY_DB_PATH)
         self.db_path = Path(resolved)
+        self._app_db: AppStateDatabase = resolve_app_state_database(
+            self.db_path,
+            explicit_sqlite=explicit_sqlite,
+        )
         self._lock = threading.Lock()
         self._ensure_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(
-            str(self.db_path),
-            timeout=5.0,
-            check_same_thread=False,
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+    def _connect(self) -> Any:
+        return self._app_db.connect()
 
     def _ensure_schema(self) -> None:
         with self._lock:
             conn = self._connect()
             try:
                 with conn:
-                    conn.execute(
-                        """
-                        CREATE TABLE IF NOT EXISTS query_history (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            user_id INTEGER,
-                            question TEXT NOT NULL,
-                            sql TEXT,
-                            safe INTEGER NOT NULL,
-                            status TEXT NOT NULL,
-                            risk_score INTEGER,
-                            risk_level TEXT,
-                            row_count INTEGER,
-                            rows_affected INTEGER,
-                            execution_time_ms REAL,
-                            retries_used INTEGER NOT NULL DEFAULT 0,
-                            answer TEXT,
-                            message TEXT,
-                            result_preview_json TEXT,
-                            created_at TEXT NOT NULL
-                        );
-                        """
-                    )
-                    existing_columns = {
-                        col["name"]
-                        for col in conn.execute("PRAGMA table_info(query_history);").fetchall()
-                    }
+                    for statement in history_schema_statements(self._app_db.is_postgres):
+                        conn.execute(statement)
+
+                    if self._app_db.is_postgres:
+                        columns = conn.execute(
+                            """
+                            SELECT column_name
+                            FROM information_schema.columns
+                            WHERE table_name = 'query_history';
+                            """
+                        ).fetchall()
+                        existing_columns = {row["column_name"] for row in columns}
+                    else:
+                        columns = conn.execute("PRAGMA table_info(query_history);").fetchall()
+                        existing_columns = {row["name"] for row in columns}
+
                     if "user_id" not in existing_columns:
                         conn.execute("ALTER TABLE query_history ADD COLUMN user_id INTEGER;")
                     if "retries_used" not in existing_columns:
@@ -164,35 +202,39 @@ class HistoryService:
         created_at = datetime.now(timezone.utc).isoformat()
         preview_json = _build_capped_preview_json(result)
 
+        insert_sql = """
+            INSERT INTO query_history (
+                user_id,
+                question,
+                sql,
+                safe,
+                status,
+                risk_score,
+                risk_level,
+                row_count,
+                rows_affected,
+                execution_time_ms,
+                retries_used,
+                answer,
+                message,
+                result_preview_json,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        if self._app_db.is_postgres:
+            insert_sql += " RETURNING id;"
+
         with self._lock:
             conn = self._connect()
             try:
                 with conn:
                     cursor = conn.execute(
-                        """
-                        INSERT INTO query_history (
-                            user_id,
-                            question,
-                            sql,
-                            safe,
-                            status,
-                            risk_score,
-                            risk_level,
-                            row_count,
-                            rows_affected,
-                            execution_time_ms,
-                            retries_used,
-                            answer,
-                            message,
-                            result_preview_json,
-                            created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                        """,
+                        insert_sql,
                         (
                             user_id,
                             question,
                             sql,
-                            1 if safe else 0,
+                            bool(safe),
                             status,
                             risk_score,
                             risk_level,
@@ -206,7 +248,11 @@ class HistoryService:
                             created_at,
                         ),
                     )
-                    entry_id = int(cursor.lastrowid)
+                    if self._app_db.is_postgres:
+                        inserted = cursor.fetchone()
+                        entry_id = int(inserted["id"])
+                    else:
+                        entry_id = int(cursor.lastrowid)
                 row = conn.execute(
                     "SELECT * FROM query_history WHERE id = ?;",
                     (entry_id,),
@@ -421,7 +467,7 @@ class HistoryService:
         )
 
     @staticmethod
-    def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_summary(row: Any) -> dict[str, Any]:
         return {
             "id": row["id"],
             "user_id": row["user_id"],
@@ -441,7 +487,7 @@ class HistoryService:
         }
 
     @classmethod
-    def _row_to_detail(cls, row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_detail(cls, row: Any) -> dict[str, Any]:
         detail = cls._row_to_summary(row)
         raw_preview = row["result_preview_json"]
         detail["result_preview"] = json.loads(raw_preview) if raw_preview else None

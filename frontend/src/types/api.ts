@@ -52,6 +52,8 @@ export interface DatabaseConnectionResponse {
 export interface DatabaseStatusResponse {
   connected: boolean;
   message: string;
+  host?: string | null;
+  database?: string | null;
 }
 
 export interface SchemaColumn {

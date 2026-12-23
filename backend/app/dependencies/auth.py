@@ -1,4 +1,5 @@
 from collections import defaultdict, deque
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 
+from app.core.app_state_db import get_app_database_url
 from app.schemas.auth import UserResponse
 from app.services.auth_service import (
     DEFAULT_AUTH_DB_PATH,
@@ -21,19 +23,29 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
 _auth_lock = threading.Lock()
 _default_auth_service: Optional[AuthService] = None
-_default_auth_path: Optional[Path] = None
+_default_auth_path: Optional[str] = None
 
 
 def get_auth_service() -> AuthService:
-    """Return a shared AuthService instance scoped to the configured SQLite DB path."""
+    """Return a shared AuthService scoped to the configured app-state store."""
     global _default_auth_service, _default_auth_path
-    target_path = Path(
-        os.getenv("AUTH_DB_PATH") or os.getenv("HISTORY_DB_PATH") or DEFAULT_AUTH_DB_PATH
-    )
+    app_url = get_app_database_url()
+    if app_url:
+        target_key = f"postgres:{hashlib.sha256(app_url.encode('utf-8')).hexdigest()}"
+    else:
+        target_key = str(
+            Path(
+                os.getenv("AUTH_DB_PATH")
+                or os.getenv("HISTORY_DB_PATH")
+                or DEFAULT_AUTH_DB_PATH
+            )
+        )
     with _auth_lock:
-        if _default_auth_service is None or _default_auth_path != target_path:
-            _default_auth_service = AuthService(db_path=target_path)
-            _default_auth_path = target_path
+        if _default_auth_service is None or _default_auth_path != target_key:
+            _default_auth_service = AuthService(
+                db_path=None if app_url else Path(target_key)
+            )
+            _default_auth_path = target_key
         return _default_auth_service
 
 

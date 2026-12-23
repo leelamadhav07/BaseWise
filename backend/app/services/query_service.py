@@ -1,3 +1,4 @@
+import hashlib
 import inspect
 import logging
 import os
@@ -8,8 +9,10 @@ import threading
 import time
 from typing import Any, Optional
 
+from app.core.app_state_db import get_app_database_url
 from app.dependencies.database import get_database, resolve_user_database
 from app.services.chart_selector import ChartSelector
+from app.services.chat_assistant import DatabaseChatAssistant
 from app.services.confidence import compute_confidence
 from app.services.history_service import DEFAULT_HISTORY_DB_PATH, HistoryService
 from app.services.intent_router import CONVERSATIONAL as CONVERSATIONAL_ROUTE
@@ -46,7 +49,7 @@ _SECRET_KV_RE = re.compile(r"(password|passwd|secret|api_key)\s*=\s*[^\s,;]+", r
 
 _default_history_lock = threading.Lock()
 _default_history_service: Optional[HistoryService] = None
-_default_history_path: Optional[Path] = None
+_default_history_path: Optional[str] = None
 
 
 def _sanitize_db_error(error_text: str) -> str:
@@ -57,13 +60,19 @@ def _sanitize_db_error(error_text: str) -> str:
 
 
 def get_default_history_service() -> HistoryService:
-    """Return a shared HistoryService instance scoped to the active HISTORY_DB_PATH."""
+    """Return a shared HistoryService scoped to the configured app-state store."""
     global _default_history_service, _default_history_path
-    target_path = Path(os.getenv("HISTORY_DB_PATH") or DEFAULT_HISTORY_DB_PATH)
+    app_url = get_app_database_url()
+    if app_url:
+        target_key = f"postgres:{hashlib.sha256(app_url.encode('utf-8')).hexdigest()}"
+    else:
+        target_key = str(Path(os.getenv("HISTORY_DB_PATH") or DEFAULT_HISTORY_DB_PATH))
     with _default_history_lock:
-        if _default_history_service is None or _default_history_path != target_path:
-            _default_history_service = HistoryService(db_path=target_path)
-            _default_history_path = target_path
+        if _default_history_service is None or _default_history_path != target_key:
+            _default_history_service = HistoryService(
+                db_path=None if app_url else Path(target_key)
+            )
+            _default_history_path = target_key
         return _default_history_service
 
 
@@ -81,6 +90,7 @@ class QueryService:
         intent_router: Optional[IntentRouter] = None,
         schema_selector: Optional[SchemaSelector] = None,
         chart_selector: Optional[ChartSelector] = None,
+        chat_assistant: Optional[DatabaseChatAssistant] = None,
     ):
         self.llm_service = llm_service or LLMService()
         self.sql_safety_service = sql_safety_service or SQLSafetyService()
@@ -91,6 +101,7 @@ class QueryService:
         self.intent_router = intent_router or IntentRouter()
         self.schema_selector = schema_selector or SchemaSelector()
         self.chart_selector = chart_selector or ChartSelector()
+        self.chat_assistant = chat_assistant or DatabaseChatAssistant()
         self.auto_execute_max_risk = auto_execute_max_risk
         self.max_auto_rows = max_auto_rows
         self.confirmation_ttl_seconds = confirmation_ttl_seconds
@@ -112,8 +123,6 @@ class QueryService:
             raise ValueError(DDL_ERROR_MESSAGE)
 
         route = self.intent_router.route(question)
-        if route == CONVERSATIONAL_ROUTE:
-            raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
 
         schema_service = (
             SchemaService(database, user_id=user_id)
@@ -121,6 +130,9 @@ class QueryService:
             else SchemaService(database)
         )
         full_schema = schema_service.get_schema()
+
+        if route == CONVERSATIONAL_ROUTE:
+            return self._handle_conversational(question, full_schema, route)
 
         conversation_context = self._get_user_context(user_id=user_id, use_context=use_context)
         selection = self._select_schema(
@@ -132,14 +144,19 @@ class QueryService:
         schema = selection["schema"]
         selected_tables = selection["selected_tables"]
 
-        current_sql, pipeline_meta = self._generate_initial_sql(
-            question=question,
-            schema=schema,
-            full_schema=full_schema,
-            conversation_context=conversation_context,
-            route=route,
-            selected_tables=selected_tables,
-        )
+        try:
+            current_sql, pipeline_meta = self._generate_initial_sql(
+                question=question,
+                schema=schema,
+                full_schema=full_schema,
+                conversation_context=conversation_context,
+                route=route,
+                selected_tables=selected_tables,
+            )
+        except ValueError as exc:
+            if str(exc) == OFF_TOPIC_ERROR_MESSAGE:
+                return self._handle_off_topic(question)
+            raise
 
         llm_provider, llm_model = self._get_llm_metadata()
         retries_used = 0
@@ -332,6 +349,36 @@ class QueryService:
             )
             self._record_history_safe(response, status="executed", user_id=user_id)
             return response
+
+    def _handle_conversational(self, question: str, schema: Any, route: str) -> dict[str, Any]:
+        chat = self.chat_assistant.respond(question, schema)
+        return self._chat_response(question, chat["message"], route)
+
+    def _handle_off_topic(self, question: str) -> dict[str, Any]:
+        return self._chat_response(
+            question,
+            self.chat_assistant.off_topic_message(),
+            CONVERSATIONAL_ROUTE,
+        )
+
+    @staticmethod
+    def _chat_response(question: str, message: str, route: str) -> dict[str, Any]:
+        return QueryService._build_response(
+            question=question,
+            sql="",
+            safe=True,
+            message="",
+            assessment={"risk_score": None, "risk_level": None, "risk_reasons": None},
+            answer=message,
+            pipeline_meta={
+                "route": route,
+                "selected_tables": [],
+                "p1": None,
+                "p2": None,
+                "review_skipped": True,
+                "veto_reasons": [],
+            },
+        )
 
     def _select_schema(
         self,

@@ -1,8 +1,8 @@
 import inspect
 import re
 import threading
-from typing import Callable, Optional
-from urllib.parse import quote, unquote
+from typing import Any, Callable, Optional
+from urllib.parse import quote, unquote, urlparse
 
 from app.services.schema_service import SchemaService
 from basewise.database import Database, DatabaseError
@@ -171,12 +171,27 @@ def disconnect_user_database(user_id: Optional[int] = None) -> None:
     database_manager.disconnect(user_id=user_id)
 
 
-def get_database_status(user_id: Optional[int] = None) -> dict[str, bool]:
+def _describe_connection(database: Any) -> tuple[Optional[str], Optional[str]]:
+    """Return non-sensitive (host, database name) labels for a connection."""
+    raw_url = getattr(database, "database_url", None)
+    if not raw_url:
+        return None, None
+    try:
+        parsed = urlparse(str(raw_url))
+    except Exception:
+        return None, None
+    host = parsed.hostname or None
+    database_name = (parsed.path or "").lstrip("/") or None
+    return host, database_name
+
+
+def get_database_status(user_id: Optional[int] = None) -> dict[str, Any]:
     """Return non-sensitive connection status for the authenticated user's database.
 
     Actively validates that the connection is live (not stale after a server restart
     or dropped session) by executing a lightweight SELECT 1 query. Returns
     connected=False when no database is configured or the connection is dead.
+    Never returns credentials or the full connection URI.
     """
     try:
         database = database_manager.get_database(user_id=user_id)
@@ -189,11 +204,12 @@ def get_database_status(user_id: Optional[int] = None) -> dict[str, bool]:
             database.connection.rollback()
         except Exception:
             pass
-        return {"connected": True}
+        host, database_name = _describe_connection(database)
+        return {"connected": True, "host": host, "database": database_name}
     except Exception:
         # Connection is stale or dead; clean it up so the next request starts fresh.
         try:
             database_manager.disconnect(user_id=user_id)
         except Exception:
             pass
-        return {"connected": False}
+        return {"connected": False, "host": None, "database": None}

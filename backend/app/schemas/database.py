@@ -39,3 +39,5 @@ class DatabaseConnectionResponse(BaseModel):
 class DatabaseStatusResponse(BaseModel):
     connected: bool
     message: str
+    host: Optional[str] = None
+    database: Optional[str] = None

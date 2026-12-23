@@ -21,15 +21,16 @@ import {
   Sparkles,
   Table2,
   TrendingUp,
+  Unplug,
 } from "lucide-react";
 import { ApiError } from "../api/client";
-import { getDatabaseStatus } from "../api/database";
 import { confirmPendingQuery, executeNaturalQuery } from "../api/query";
 import { HitlConfirmationPanel } from "../components/HitlConfirmationPanel";
 import { ResultChart } from "../components/ResultChart";
 import { ResultsDataGrid } from "../components/ResultsDataGrid";
 import { SqlCodeViewer } from "../components/SqlCodeViewer";
 import type { WorkbenchOutletContext } from "../components/WorkbenchLayout";
+import { useDatabase } from "../context/DatabaseContext";
 import type { QueryResponse } from "../types/api";
 
 function formatProviderName(provider?: string): string {
@@ -119,15 +120,16 @@ function renderInlineBold(text: string): (string | ReactElement)[] {
 }
 
 export function WorkspacePage() {
+  const { pendingInsert, clearPendingInsert, openConnectModal } =
+    useOutletContext<WorkbenchOutletContext>();
   const {
-    schema,
-    setSchema,
     isConnected,
-    setIsConnected,
-    pendingInsert,
-    clearPendingInsert,
-    openConnectModal,
-  } = useOutletContext<WorkbenchOutletContext>();
+    isChecking,
+    connectionMeta,
+    schema,
+    refreshStatus,
+    disconnect,
+  } = useDatabase();
 
   const location = useLocation();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -221,21 +223,8 @@ export function WorkspacePage() {
   }, [schema]);
 
   const handleConnectionLoss = useCallback(async () => {
-    try {
-      const status = await getDatabaseStatus();
-      setIsConnected(status.connected);
-      if (!status.connected) {
-        setSchema(null);
-        setResponse(null);
-        setError(null);
-      }
-    } catch {
-      setIsConnected(false);
-      setSchema(null);
-      setResponse(null);
-      setError(null);
-    }
-  }, [setIsConnected, setSchema]);
+    await refreshStatus();
+  }, [refreshStatus]);
 
   const submitQuery = useCallback(
     async (promptText?: string) => {
@@ -329,7 +318,38 @@ export function WorkspacePage() {
           </p>
         </div>
 
-        {!isConnected && (
+        {isConnected ? (
+          <div className="inline-flex items-center gap-2 rounded-full border border-[#E5E5E5] bg-[#F4F7F7] px-3 py-1.5 text-[13px] font-medium text-[#151515]">
+            <span className="relative flex h-2 w-2">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+            </span>
+            <span className="max-w-[180px] truncate">
+              {connectionMeta?.database ?? connectionMeta?.host ?? "Postgres"}
+            </span>
+            {connectionMeta?.tableCount !== null &&
+              connectionMeta?.tableCount !== undefined && (
+                <span className="rounded border border-[#E5E5E5] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#646567] tabular-nums">
+                  {connectionMeta.tableCount}{" "}
+                  {connectionMeta.tableCount === 1 ? "table" : "tables"}
+                </span>
+              )}
+            <button
+              type="button"
+              onClick={() => void disconnect()}
+              title="Disconnect database"
+              aria-label="Disconnect database"
+              className="ml-0.5 rounded-full p-1 text-rose-600 transition-colors hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+            >
+              <Unplug className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+        ) : isChecking ? (
+          <span className="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-[#E5E5E5] bg-[#F4F7F7] px-3 py-1.5 text-[13px] font-medium text-[#646567]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
+            <span>Checking connection...</span>
+          </span>
+        ) : (
           <button
             type="button"
             onClick={openConnectModal}
@@ -460,11 +480,35 @@ export function WorkspacePage() {
         </div>
       )}
 
-      {/* Loading State */}
+      {/* Loading Skeletons */}
       {isRunning && (
-        <div className="surface-card animate-fadeIn flex items-center gap-3 rounded-2xl px-5 py-6 text-[15px] text-slate-600">
-          <Loader2 className="h-4 w-4 animate-spin text-indigo-600" strokeWidth={1.75} />
-          <span>Generating SQL, scoring AST safety, and querying PostgreSQL...</span>
+        <div className="animate-fadeIn space-y-4" aria-busy="true" aria-label="Running query">
+          <div className="animate-pulse rounded-2xl border border-[#E5E5E5] bg-white p-5">
+            <div className="flex items-center gap-2.5">
+              <Loader2 className="h-4 w-4 animate-spin text-[#00BBCB]" strokeWidth={1.75} />
+              <span className="text-[14px] font-medium text-[#3A3B3C]">
+                Generating SQL, scoring AST safety, and querying PostgreSQL...
+              </span>
+            </div>
+            <div className="mt-4 space-y-2.5">
+              <div className="h-3 w-3/4 rounded bg-[#F0F0F0]" />
+              <div className="h-3 w-full rounded bg-[#F4F7F7]" />
+              <div className="h-3 w-2/3 rounded bg-[#F4F7F7]" />
+            </div>
+          </div>
+          <div className="animate-pulse rounded-2xl border border-[#2A2D37] bg-[#16181D] p-5">
+            <div className="h-3 w-1/2 rounded bg-white/10" />
+            <div className="mt-3 h-3 w-3/4 rounded bg-white/5" />
+            <div className="mt-2 h-3 w-2/3 rounded bg-white/5" />
+          </div>
+          <div className="animate-pulse rounded-xl border border-[#E5E5E5] bg-white p-4">
+            <div className="h-3 w-1/3 rounded bg-[#F0F0F0]" />
+            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+              {[0, 1, 2].map((index) => (
+                <div key={index} className="h-8 rounded bg-[#F4F7F7]" />
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -509,6 +553,11 @@ export function WorkspacePage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 font-mono text-[12px] tabular-nums">
+                      {response.route && (
+                        <span className="rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 font-medium text-[#151515]">
+                          {response.route}
+                        </span>
+                      )}
                       {response.llm_provider && (
                         <span className="inline-flex items-center gap-1.5 rounded border border-[#E5E5E5] bg-white px-2.5 py-0.5 font-medium text-[#151515]">
                           <Cpu className="h-3 w-3 text-[#00BBCB]" strokeWidth={1.75} />
@@ -609,8 +658,31 @@ export function WorkspacePage() {
         </div>
       )}
 
+      {/* Connection Checking Skeleton */}
+      {!isRunning && !response && !error && isChecking && !isConnected && (
+        <div
+          className="animate-pulse space-y-4 rounded-2xl border border-[#E5E5E5] bg-white p-6"
+          aria-busy="true"
+          aria-label="Checking database connection"
+        >
+          <div className="flex items-center gap-3">
+            <div className="h-11 w-11 rounded-xl bg-[#F4F7F7]" />
+            <div className="space-y-2">
+              <div className="h-3.5 w-40 rounded bg-[#F0F0F0]" />
+              <div className="h-3 w-64 max-w-full rounded bg-[#F4F7F7]" />
+            </div>
+          </div>
+          <div className="h-24 rounded-xl border border-[#F0F0F0] bg-[#FBFBFB]" />
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[0, 1, 2].map((index) => (
+              <div key={index} className="h-9 rounded-lg bg-[#F4F7F7]" />
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Warm Light-Orange Empty State */}
-      {!isRunning && !response && !error && (
+      {!isRunning && !response && !error && !(isChecking && !isConnected) && (
         <div className="rounded-2xl border border-[#E5E5E5] bg-gradient-to-br from-[#FFF5EB] via-[#FDF9F3] to-[#F4F7F7] px-6 py-12 text-center">
           {!isConnected ? (
             <>

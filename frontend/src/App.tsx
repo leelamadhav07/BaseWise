@@ -1,8 +1,10 @@
 import { useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { WorkbenchLayout } from "./components/WorkbenchLayout";
 import { AuthProvider } from "./context/AuthContext";
+import { DatabaseProvider } from "./context/DatabaseContext";
 import { HistoryPage } from "./pages/HistoryPage";
 import { LandingPage } from "./pages/LandingPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -23,26 +25,30 @@ export function App() {
   return (
     <BrowserRouter>
       <ScrollToTop />
-      <AuthProvider>
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
+      <AppErrorBoundary>
+        <AuthProvider>
+          <DatabaseProvider>
+            <Routes>
+              <Route path="/" element={<LandingPage />} />
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/register" element={<RegisterPage />} />
 
-          <Route
-            element={
-              <ProtectedRoute>
-                <WorkbenchLayout />
-              </ProtectedRoute>
-            }
-          >
-            <Route path="/workspace" element={<WorkspacePage />} />
-            <Route path="/history" element={<HistoryPage />} />
-          </Route>
+              <Route
+                element={
+                  <ProtectedRoute>
+                    <WorkbenchLayout />
+                  </ProtectedRoute>
+                }
+              >
+                <Route path="/workspace" element={<WorkspacePage />} />
+                <Route path="/history" element={<HistoryPage />} />
+              </Route>
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </AuthProvider>
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </DatabaseProvider>
+        </AuthProvider>
+      </AppErrorBoundary>
     </BrowserRouter>
   );
 }

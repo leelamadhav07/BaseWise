@@ -7,7 +7,6 @@ import {
   Database,
   Download,
   Eye,
-  Loader2,
   Play,
   Search,
   Trash2,
@@ -22,6 +21,7 @@ import {
   rerunHistoryEntry,
 } from "../api/history";
 import { HistoryDetailDrawer } from "../components/HistoryDetailDrawer";
+import { useDatabase } from "../context/DatabaseContext";
 import type {
   HistoryEntryDetail,
   HistoryEntrySummary,
@@ -45,9 +45,59 @@ function statusBadgeClasses(status: string): string {
   }
 }
 
+type ConfidenceLevel = "high" | "medium" | "low";
+
+function confidenceForStatus(status: string): ConfidenceLevel {
+  switch (status) {
+    case "executed":
+    case "confirmed":
+      return "high";
+    case "confirmation_required":
+      return "medium";
+    case "blocked":
+    case "error":
+      return "low";
+    default:
+      return "medium";
+  }
+}
+
+function confidenceBadgeClasses(level: ConfidenceLevel): string {
+  switch (level) {
+    case "high":
+      return "border-[#00BBCB]/30 bg-[#00BBCB]/10 text-[#0E7490]";
+    case "medium":
+      return "border-amber-200 bg-amber-50 text-amber-800";
+    default:
+      return "border-rose-200 bg-rose-50 text-rose-700";
+  }
+}
+
+function queryType(sql?: string | null): string {
+  if (!sql) return "QUERY";
+  const match = sql.trim().match(/^[A-Za-z]+/);
+  if (!match) return "QUERY";
+  const keyword = match[0].toUpperCase();
+  if (keyword === "WITH") return "CTE";
+  if (keyword === "SELECT" || keyword === "UNION") return "READ";
+  return keyword;
+}
+
+function queryTypeBadgeClasses(type: string): string {
+  if (type === "DELETE") return "border-rose-200 bg-rose-50 text-rose-700";
+  if (type === "UPDATE" || type === "INSERT") {
+    return "border-amber-200 bg-amber-50 text-amber-800";
+  }
+  if (type === "READ" || type === "CTE") {
+    return "border-[#00BBCB]/30 bg-[#00BBCB]/10 text-[#0E7490]";
+  }
+  return "border-slate-200 bg-slate-50 text-slate-700";
+}
+
 export function HistoryPage() {
   const navigate = useNavigate();
-  const { isConnected, openConnectModal } = useOutletContext<WorkbenchOutletContext>();
+  const { openConnectModal } = useOutletContext<WorkbenchOutletContext>();
+  const { isConnected } = useDatabase();
 
   const [items, setItems] = useState<HistoryEntrySummary[]>([]);
   const [total, setTotal] = useState(0);
@@ -185,7 +235,7 @@ export function HistoryPage() {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search questions, SQL, or answers..."
-            className="h-10 w-full rounded-lg border border-[#DBDBDB] bg-white pr-3 pl-10 text-[14px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#F59E0B] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]/20"
+            className="h-10 w-full rounded-lg border border-[#DBDBDB] bg-white pr-3 pl-10 text-[14px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#00BBCB] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/25"
           />
         </div>
 
@@ -196,7 +246,7 @@ export function HistoryPage() {
             setStatusFilter(e.target.value);
           }}
           aria-label="Filter by status"
-          className="h-10 rounded-lg border border-[#DBDBDB] bg-white px-3.5 text-[14px] font-medium text-[#151515] focus:border-[#F59E0B] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]/20"
+          className="h-10 rounded-lg border border-[#DBDBDB] bg-white px-3.5 text-[14px] font-medium text-[#151515] focus:border-[#00BBCB] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/25"
         >
           <option value="">All statuses</option>
           <option value="executed">executed</option>
@@ -240,9 +290,15 @@ export function HistoryPage() {
       {/* History Table */}
       <div className="surface-hairline overflow-hidden rounded-2xl">
         {isLoading ? (
-          <div className="flex items-center gap-2.5 px-5 py-10 text-[15px] text-[#646567]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#F59E0B]" strokeWidth={1.75} />
-            <span>Loading query history...</span>
+          <div className="animate-pulse divide-y divide-[#F0F0F0]" aria-busy="true">
+            {[0, 1, 2, 3].map((index) => (
+              <div key={index} className="flex items-center gap-4 px-4 py-4">
+                <div className="h-3 w-1/3 rounded bg-[#F0F0F0]" />
+                <div className="h-5 w-16 rounded bg-[#F4F7F7]" />
+                <div className="h-5 w-20 rounded bg-[#F4F7F7]" />
+                <div className="ml-auto h-3 w-24 rounded bg-[#F0F0F0]" />
+              </div>
+            ))}
           </div>
         ) : items.length === 0 ? (
           <div className="px-5 py-12 text-center text-[15px] text-[#646567]">
@@ -254,16 +310,17 @@ export function HistoryPage() {
               <thead className="border-b border-[#E5E5E5] bg-[#FFFBF7] text-[12px] font-medium tracking-wider text-[#646567] uppercase">
                 <tr>
                   <th className="px-4 py-2.5">Question &amp; SQL</th>
+                  <th className="px-3 py-2.5">Type</th>
                   <th className="px-3 py-2.5">Status</th>
-                  <th className="px-3 py-2.5">Risk</th>
+                  <th className="px-3 py-2.5">Confidence</th>
                   <th className="px-3 py-2.5 text-right">Rows</th>
-                  <th className="px-3 py-2.5">Time</th>
+                  <th className="px-3 py-2.5 text-right">Time</th>
                   <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
                 {items.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50/80">
+                  <tr key={item.id} className="transition-colors hover:bg-[#F4F7F7]">
                     <td className="max-w-md px-4 py-3">
                       <button
                         type="button"
@@ -280,21 +337,35 @@ export function HistoryPage() {
                     </td>
                     <td className="whitespace-nowrap px-3 py-3">
                       <span
-                        className={`inline-block rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${statusBadgeClasses(item.status)}`}
+                        className={`inline-flex rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${queryTypeBadgeClasses(queryType(item.sql))}`}
+                      >
+                        {queryType(item.sql)}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <span
+                        className={`inline-flex rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${statusBadgeClasses(item.status)}`}
                       >
                         {item.status}
                       </span>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-slate-600 tabular-nums">
-                      {item.risk_level ?? "-"}
-                      {item.risk_score !== null && item.risk_score !== undefined
-                        ? ` (${item.risk_score})`
-                        : ""}
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <span
+                        className={`inline-flex rounded border px-2 py-0.5 font-mono text-[11px] font-medium ${confidenceBadgeClasses(confidenceForStatus(item.status))}`}
+                      >
+                        {confidenceForStatus(item.status)}
+                      </span>
+                      <div className="mt-0.5 font-mono text-[10px] text-[#646567] tabular-nums">
+                        risk {item.risk_level ?? "-"}
+                        {item.risk_score !== null && item.risk_score !== undefined
+                          ? ` (${item.risk_score})`
+                          : ""}
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-[11px] text-slate-700 tabular-nums">
                       {item.rows_affected ?? item.row_count ?? "-"}
                     </td>
-                    <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-slate-500">
+                    <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-[11px] text-slate-500 tabular-nums">
                       {new Date(item.created_at).toLocaleDateString()}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">

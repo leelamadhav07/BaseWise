@@ -33,6 +33,15 @@ _JOIN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_SCHEMA_QA_PATTERN = re.compile(
+    r"\b(?:what|which)\b[^.?!]*\b(?:tables?|columns?|schema|fields?|keys?|relationships?)\b"
+    r"|\b(?:show|list|display)\b\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?(?:tables|columns)\b"
+    r"|\b(?:explain|describe)\b[^.?!]*\b(?:tables?|columns?|schema)\b"
+    r"|\bhow\s+are\b[^.?!]*\b(?:linked|related|connected)\b"
+    r"|\bwhat\s+columns?\b[^.?!]*\bfor\b",
+    re.IGNORECASE,
+)
+
 _WRITE_PATTERN = re.compile(
     r"\b(?:insert|update|delete|remove|add|create|alter|drop|truncate|write|modify|rename|"
     r"grant|revoke|merge|copy)\b",
@@ -57,6 +66,9 @@ def classify_intent(question: str) -> str:
     normalized = _normalize(question)
 
     if not normalized or _is_conversational_filler(question) or _ACK_PATTERN.match(normalized):
+        return CONVERSATIONAL
+
+    if _SCHEMA_QA_PATTERN.search(normalized):
         return CONVERSATIONAL
 
     words = normalized.split()
