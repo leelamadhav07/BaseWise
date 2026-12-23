@@ -550,6 +550,63 @@ class AuthService:
             finally:
                 conn.close()
 
+    def upsert_oauth_user(
+        self,
+        *,
+        email: str,
+        full_name: str,
+        provider: str,
+    ) -> dict[str, Any]:
+        """Find or provision a user authenticated via an OAuth 2.0 identity provider."""
+        normalized_email = (email or "").strip().lower()
+        if not normalized_email or "@" not in normalized_email:
+            raise ValueError(f"OAuth provider '{provider}' did not return a valid email address.")
+        clean_name = (full_name or "").strip() or normalized_email.split("@", 1)[0]
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT * FROM users WHERE email = ?;",
+                    (normalized_email,),
+                ).fetchone()
+                if existing is not None:
+                    user = self._row_to_user(existing)
+                    if not user["is_active"]:
+                        raise InactiveUserError("User account is inactive.")
+                    return user
+
+                random_pw = f"OAuth!{secrets.token_urlsafe(32)}"
+                pw_hash = _password_hasher.hash(random_pw)
+                with conn:
+                    if conn.is_postgres:
+                        row = conn.execute(
+                            """
+                            INSERT INTO users (
+                                email, full_name, hashed_password, role, is_active, created_at, updated_at
+                            ) VALUES (?, ?, ?, 'analyst', TRUE, ?, ?)
+                            RETURNING *;
+                            """,
+                            (normalized_email, clean_name[:120], pw_hash, now_iso, now_iso),
+                        ).fetchone()
+                    else:
+                        cursor = conn.execute(
+                            """
+                            INSERT INTO users (
+                                email, full_name, hashed_password, role, is_active, created_at, updated_at
+                            ) VALUES (?, ?, ?, 'analyst', 1, ?, ?);
+                            """,
+                            (normalized_email, clean_name[:120], pw_hash, now_iso, now_iso),
+                        )
+                        row = conn.execute(
+                            "SELECT * FROM users WHERE id = ?;",
+                            (cursor.lastrowid,),
+                        ).fetchone()
+                return self._row_to_user(row)
+            finally:
+                conn.close()
+
     @staticmethod
     def _row_to_user(row: Any) -> dict[str, Any]:
         return {

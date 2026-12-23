@@ -1,4 +1,4 @@
-import { CheckCircle2, Loader2, ShieldAlert, XCircle } from "lucide-react";
+import { CheckCircle2, Layers, Loader2, ShieldAlert, XCircle } from "lucide-react";
 import type { QueryResponse } from "../types/api";
 import { SqlCodeViewer } from "./SqlCodeViewer";
 
@@ -15,26 +15,46 @@ export function HitlConfirmationPanel({
   onConfirm,
   onCancel,
 }: HitlConfirmationPanelProps) {
+  const leadingKeyword = response.sql.trim().split(/\s+/)[0]?.toUpperCase() ?? "";
+  const isDdl = leadingKeyword === "CREATE" || leadingKeyword === "ALTER";
   const isHigh = response.risk_level === "high";
-  const bannerClasses = isHigh
-    ? "border-rose-300 bg-rose-50/80"
-    : "border-amber-300 bg-amber-50/80";
-  const badgeClasses = isHigh
-    ? "border-rose-300 bg-rose-100 text-rose-800"
-    : "border-amber-300 bg-amber-100 text-amber-800";
+
+  const bannerClasses = isDdl
+    ? "border-indigo-300 bg-indigo-50/75"
+    : isHigh
+      ? "border-rose-300 bg-rose-50/80"
+      : "border-amber-300 bg-amber-50/80";
+  const badgeClasses = isDdl
+    ? "border-indigo-300 bg-indigo-100 text-indigo-900"
+    : isHigh
+      ? "border-rose-300 bg-rose-100 text-rose-800"
+      : "border-amber-300 bg-amber-100 text-amber-800";
 
   return (
     <div className={`space-y-4 rounded-2xl border p-5 shadow-xs ${bannerClasses}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-2.5">
-          <ShieldAlert
-            className={`mt-0.5 h-5 w-5 shrink-0 ${isHigh ? "text-rose-600" : "text-amber-600"}`}
-            strokeWidth={1.75}
-          />
+          {isDdl ? (
+            <Layers className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" strokeWidth={1.75} />
+          ) : (
+            <ShieldAlert
+              className={`mt-0.5 h-5 w-5 shrink-0 ${isHigh ? "text-rose-600" : "text-amber-600"}`}
+              strokeWidth={1.75}
+            />
+          )}
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Mutation Approval Required (Dry-Run Rolled Back)
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                {isDdl
+                  ? "Schema DDL Change Approval Required (Dry-Run Rolled Back)"
+                  : "Mutation Approval Required (Dry-Run Rolled Back)"}
+              </h3>
+              <span
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${badgeClasses}`}
+              >
+                {isDdl ? `DDL · ${leadingKeyword}` : `DML · ${leadingKeyword || "WRITE"}`}
+              </span>
+            </div>
             <p className="mt-0.5 text-xs text-slate-700">{response.message}</p>
           </div>
         </div>
@@ -43,7 +63,7 @@ export function HitlConfirmationPanel({
           <span className={`rounded border px-2 py-0.5 font-semibold uppercase ${badgeClasses}`}>
             {response.risk_level || "medium"} · {response.risk_score ?? "-"}/100
           </span>
-          {response.estimated_rows_affected !== undefined && (
+          {!isDdl && response.estimated_rows_affected !== undefined && (
             <span className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-800">
               Est. {response.estimated_rows_affected} row(s) affected
             </span>
@@ -64,7 +84,7 @@ export function HitlConfirmationPanel({
         safe={response.safe}
         riskScore={response.risk_score}
         riskLevel={response.risk_level}
-        label="Pending Mutation SQL"
+        label={isDdl ? "Pending Schema DDL" : "Pending Mutation SQL"}
         confidence={response.confidence}
         confidenceLabel={response.confidence_label}
         confidenceTrace={response.confidence_trace}
@@ -89,12 +109,12 @@ export function HitlConfirmationPanel({
           {isConfirming ? (
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
-              <span>Committing...</span>
+              <span>{isDdl ? "Applying DDL..." : "Committing..."}</span>
             </>
           ) : (
             <>
               <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Approve &amp; Commit</span>
+              <span>{isDdl ? "Approve Schema Change" : "Approve & Commit"}</span>
             </>
           )}
         </button>

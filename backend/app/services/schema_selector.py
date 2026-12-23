@@ -9,10 +9,17 @@ import re
 from typing import Any, Callable, Optional
 
 DEFAULT_TOP_TABLES = 3
+DEFAULT_COMPLEX_TOP_TABLES = 5
 DEFAULT_FALLBACK_FULL_SCHEMA_TABLES = 10
 DEFAULT_FALLBACK_TOP_TABLES = 6
 DEFAULT_SCHEMA_CHAR_BUDGET = 4000
 DEFAULT_MAX_HISTORY_TURNS = 8
+
+_COMPLEX_QUERY_RE = re.compile(
+    r"\b(?:join|with|cte|over|partition\s+by|window|subquery|nested|union|intersect|except|"
+    r"compare|comparison|cohort|funnel|retention|rank|dense_rank|row_number|lag|lead|across|between)\b",
+    re.IGNORECASE,
+)
 
 _STOPWORDS = {
     "a", "about", "after", "again", "against", "all", "also", "an", "and", "any", "are",
@@ -190,30 +197,39 @@ class SchemaSelector:
         self,
         tables: dict[str, Any],
         selected: list[str],
+        *,
+        max_hops: int = 1,
     ) -> list[str]:
         selected_set = set(selected)
-        neighbors: set[str] = set()
+        frontier = list(selected)
+        ordered_neighbors: list[str] = []
 
-        for name in selected:
-            info = tables.get(name)
-            if not isinstance(info, dict):
-                continue
-            for fk in info.get("foreign_keys", []) or []:
-                if isinstance(fk, dict):
-                    referenced = fk.get("references_table")
-                    if referenced in tables:
-                        neighbors.add(referenced)
-
-            for other_name, other_info in tables.items():
-                if other_name in selected_set or not isinstance(other_info, dict):
+        for _ in range(max(1, int(max_hops))):
+            next_hop: set[str] = set()
+            for name in frontier:
+                info = tables.get(name)
+                if not isinstance(info, dict):
                     continue
-                for fk in other_info.get("foreign_keys", []) or []:
-                    if isinstance(fk, dict) and fk.get("references_table") == name:
-                        neighbors.add(other_name)
+                for fk in info.get("foreign_keys", []) or []:
+                    if isinstance(fk, dict):
+                        referenced = fk.get("references_table")
+                        if referenced in tables and referenced not in selected_set:
+                            next_hop.add(referenced)
 
-        ordered_neighbors = [
-            name for name in tables if name in neighbors and name not in selected_set
-        ]
+                for other_name, other_info in tables.items():
+                    if other_name in selected_set or not isinstance(other_info, dict):
+                        continue
+                    for fk in other_info.get("foreign_keys", []) or []:
+                        if isinstance(fk, dict) and fk.get("references_table") == name:
+                            next_hop.add(other_name)
+
+            if not next_hop:
+                break
+            hop_list = [name for name in tables if name in next_hop]
+            ordered_neighbors.extend(hop_list)
+            selected_set.update(hop_list)
+            frontier = hop_list
+
         return list(selected) + ordered_neighbors
 
     def _is_essential_column(
@@ -312,13 +328,23 @@ class SchemaSelector:
         keywords = self.extract_keywords(question, conversation_context)
         scores = self.score_tables(tables, keywords)
 
+        positive_matches = [name for name in tables if scores.get(name, 0) > 0]
+        is_complex = (
+            bool(_COMPLEX_QUERY_RE.search(question or ""))
+            or len((question or "").split()) >= 16
+        )
+        effective_top = (
+            max(self.top_tables, DEFAULT_COMPLEX_TOP_TABLES) if is_complex else self.top_tables
+        )
+        effective_hops = 2 if is_complex else 1
+
         matched = sorted(
-            (name for name in tables if scores.get(name, 0) > 0),
+            positive_matches,
             key=lambda name: (-scores[name], name),
-        )[: self.top_tables]
+        )[:effective_top]
 
         if matched:
-            selected = self.expand_foreign_keys(tables, matched)
+            selected = self.expand_foreign_keys(tables, matched, max_hops=effective_hops)
         elif len(tables) <= self.fallback_full_schema_tables:
             selected = list(tables)
         else:

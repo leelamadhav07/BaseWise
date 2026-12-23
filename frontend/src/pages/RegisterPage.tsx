@@ -12,6 +12,7 @@ import {
 import { ApiError } from "../api/client";
 import { AuthShowcasePanel } from "../components/AuthShowcasePanel";
 import { Footer } from "../components/Footer";
+import { OAuthButtons } from "../components/OAuthButtons";
 import { useAuth } from "../context/AuthContext";
 
 export function RegisterPage() {
@@ -208,7 +209,7 @@ export function RegisterPage() {
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="btn-prisma-primary inline-flex h-11 w-full items-center justify-center gap-2 px-5 text-[15px] shadow-[0_8px_22px_-6px_rgba(245,158,11,0.28),0_2px_6px_rgba(0,0,0,0.14)]"
+                  className="btn-prisma-primary inline-flex h-10 w-full items-center justify-center gap-2 rounded-md px-5 text-[14px]"
                 >
                   {isSubmitting ? (
                     <>
@@ -222,6 +223,8 @@ export function RegisterPage() {
                     </>
                   )}
                 </button>
+
+                <OAuthButtons onError={setError} />
 
                 <p className="pt-1 text-center text-[14px] text-[#646567]">
                   Already registered?{" "}

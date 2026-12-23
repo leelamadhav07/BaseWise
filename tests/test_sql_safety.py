@@ -45,13 +45,13 @@ def test_safety_rejects_empty(safety_service):
     "sql",
     [
         "DROP TABLE customers;",
-        "ALTER TABLE customers ADD COLUMN hack TEXT;",
         "TRUNCATE TABLE customers;",
-        "CREATE TABLE hack (id INT);",
         "GRANT ALL PRIVILEGES ON customers TO public;",
         "REVOKE ALL ON customers FROM public;",
         "COPY customers TO '/tmp/out.csv';",
         "EXECUTE my_prepared_stmt;",
+        "CREATE FUNCTION hack() RETURNS INT AS 'SELECT 1' LANGUAGE SQL;",
+        "ALTER DATABASE postgres SET log_statement = 'none';",
     ],
 )
 def test_safety_blocks_ddl_privileges_and_commands(safety_service, sql):
@@ -59,6 +59,20 @@ def test_safety_blocks_ddl_privileges_and_commands(safety_service, sql):
     assert assessment["safe"] is False
     assert assessment["risk_score"] == 100
     assert assessment["risk_level"] == "blocked"
+
+
+def test_safety_routes_create_and_alter_table_to_high_risk_hitl(safety_service):
+    create_res = safety_service.assess_risk("CREATE TABLE notes (id INT PRIMARY KEY, body TEXT);")
+    assert create_res["safe"] is True
+    assert create_res["operation"] == "CREATE"
+    assert 80 <= create_res["risk_score"] <= 95
+    assert create_res["risk_level"] == "high"
+
+    alter_res = safety_service.assess_risk("ALTER TABLE customers ADD COLUMN tier TEXT;")
+    assert alter_res["safe"] is True
+    assert alter_res["operation"] == "ALTER"
+    assert 80 <= alter_res["risk_score"] <= 95
+    assert alter_res["risk_level"] == "high"
 
 
 def test_safety_allows_insert_values_and_insert_select_risk_scores(safety_service):

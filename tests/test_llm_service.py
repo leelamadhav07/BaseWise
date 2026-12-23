@@ -82,7 +82,7 @@ def test_generate_sql_strips_fences_and_passes_context(monkeypatch, raw_sql, exp
     user_prompt = call_kwargs["messages"][1]["content"]
     assert "List customers" in user_prompt
     assert "customers" in user_prompt
-    assert "INSERT, UPDATE, or DELETE" in user_prompt
+    assert "INSERT, UPDATE, DELETE, CREATE TABLE, or ALTER TABLE" in user_prompt
 
 
 @pytest.mark.parametrize("empty_content", ["", None])

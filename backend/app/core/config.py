@@ -35,6 +35,11 @@ def is_production() -> bool:
     return get_environment() == "production"
 
 
+def get_frontend_url() -> str:
+    """Return the configured frontend base URL without a trailing slash."""
+    return (os.getenv("FRONTEND_URL") or "http://localhost:5173").strip().rstrip("/")
+
+
 def get_cors_origins() -> list[str]:
     """Parse explicit CORS origins from CORS_ORIGINS, rejecting wildcards."""
     raw = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
@@ -84,6 +89,7 @@ class Settings:
     DEBUG = os.getenv("DEBUG", "False").lower() == "true"
     DATABASE_URL = os.getenv("DATABASE_URL")
     ENVIRONMENT = get_environment()
+    FRONTEND_URL = get_frontend_url()
     CORS_ORIGINS = get_cors_origins()
 
 

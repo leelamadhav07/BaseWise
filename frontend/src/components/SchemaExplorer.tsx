@@ -127,7 +127,7 @@ export function SchemaExplorer({
             <button
               type="button"
               onClick={onOpenConnectModal}
-              className="btn-prisma-primary mt-3 w-full rounded-full px-3 py-1.5 text-[12px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.3)]"
+              className="btn-prisma-primary mt-3 w-full rounded-md px-3 py-1.5 text-[12px]"
             >
               Connect Database
             </button>

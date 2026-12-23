@@ -12,6 +12,7 @@ import {
 import { ApiError } from "../api/client";
 import { AuthShowcasePanel } from "../components/AuthShowcasePanel";
 import { Footer } from "../components/Footer";
+import { OAuthButtons } from "../components/OAuthButtons";
 import { useAuth } from "../context/AuthContext";
 
 export function LoginPage() {
@@ -26,12 +27,16 @@ export function LoginPage() {
   const fromState = routeState?.from?.pathname;
   const redirectTarget = fromState && fromState !== "/login" ? fromState : "/workspace";
   const registeredMessage = routeState?.registeredMessage ?? null;
+  const oauthError =
+    new URLSearchParams(location.search).get("error") === "oauth_failed"
+      ? "OAuth sign-in failed or returned invalid credentials. Please try again."
+      : null;
 
   const [email, setEmail] = useState(routeState?.registeredEmail ?? "");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(oauthError);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -161,7 +166,7 @@ export function LoginPage() {
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="btn-prisma-primary inline-flex h-11 w-full items-center justify-center gap-2 px-5 text-[15px] shadow-[0_8px_22px_-6px_rgba(245,158,11,0.28),0_2px_6px_rgba(0,0,0,0.14)]"
+                  className="btn-prisma-primary inline-flex h-10 w-full items-center justify-center gap-2 rounded-md px-5 text-[14px]"
                 >
                   {isSubmitting ? (
                     <>
@@ -175,6 +180,8 @@ export function LoginPage() {
                     </>
                   )}
                 </button>
+
+                <OAuthButtons onError={setError} />
 
                 <p className="pt-1 text-center text-[14px] text-[#646567]">
                   Need an account?{" "}

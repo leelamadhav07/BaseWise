@@ -223,7 +223,7 @@ export function HistoryPage() {
       {/* Filters */}
       <form
         onSubmit={handleSearchSubmit}
-        className="flex flex-col gap-3 rounded-2xl border border-[#E5E5E5] bg-white p-3.5 shadow-[0_6px_24px_-12px_rgba(245,158,11,0.16)] sm:flex-row sm:items-center"
+        className="flex flex-col gap-3 rounded-lg border border-[#E5E5E5] bg-white p-3 sm:flex-row sm:items-center"
       >
         <div className="relative flex-1">
           <Search
@@ -258,7 +258,7 @@ export function HistoryPage() {
 
         <button
           type="submit"
-          className="btn-prisma-primary h-10 rounded-full px-5 text-[14px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.3)]"
+          className="btn-prisma-primary h-9 rounded-md px-4 text-[13px]"
         >
           Search
         </button>
@@ -273,7 +273,7 @@ export function HistoryPage() {
           <button
             type="button"
             onClick={openConnectModal}
-            className="btn-prisma-primary rounded-full px-4 py-1.5 text-[13px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.3)]"
+            className="btn-prisma-primary rounded-md px-3.5 py-1.5 text-[12px]"
           >
             Connect Database
           </button>

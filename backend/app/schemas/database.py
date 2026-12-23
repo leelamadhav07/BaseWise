@@ -41,3 +41,5 @@ class DatabaseStatusResponse(BaseModel):
     message: str
     host: Optional[str] = None
     database: Optional[str] = None
+    provider: Optional[str] = None
+    mode: Optional[str] = None

@@ -44,6 +44,11 @@ export function saveAuthSession(tokens: TokenResponse): void {
   localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(tokens.user));
 }
 
+export function saveAuthTokens(accessToken: string, refreshToken: string): void {
+  localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
+  localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+}
+
 export function saveStoredUser(user: UserResponse): void {
   localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
 }

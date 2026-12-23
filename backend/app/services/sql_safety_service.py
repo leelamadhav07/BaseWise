@@ -11,16 +11,16 @@ _SENTINEL = object()
 class SQLSafetyService:
     """
     Defensive validation and AST risk-scoring layer for generated SQL queries.
-    Allows read-only SELECT/UNION queries and controlled user-table DML
-    (INSERT, UPDATE, DELETE) while strictly blocking DDL, multi-statements,
-    system schema writes, and unscoped/tautological UPDATE or DELETE queries.
+    Allows read-only SELECT/UNION queries, controlled user-table DML
+    (INSERT, UPDATE, DELETE), and high-risk HITL-gated DDL (CREATE TABLE,
+    ALTER TABLE) while strictly blocking destructive DDL (DROP, TRUNCATE),
+    privilege/command statements, multi-statements, system schema writes,
+    internal app-table collisions, and unscoped/tautological UPDATE or DELETE.
     """
 
     FORBIDDEN_KEYWORDS = {
         "DROP",
-        "ALTER",
         "TRUNCATE",
-        "CREATE",
         "GRANT",
         "REVOKE",
         "COPY",
@@ -31,8 +31,6 @@ class SQLSafetyService:
 
     FORBIDDEN_AST_NODES = (
         exp.Drop,
-        exp.Alter,
-        exp.Create,
         exp.TruncateTable,
         exp.Grant,
         exp.Revoke,
@@ -43,7 +41,11 @@ class SQLSafetyService:
     )
 
     DML_AST_NODES = (exp.Insert, exp.Update, exp.Delete)
+    DDL_HITL_AST_NODES = (exp.Create, exp.Alter)
+    ALLOWED_CREATE_KINDS = {"TABLE", "INDEX", "UNIQUE INDEX", "VIEW", "TEMPORARY TABLE", "TEMP TABLE"}
     SYSTEM_SCHEMAS = {"pg_catalog", "information_schema"}
+    STRICT_INTERNAL_TABLES = {"refresh_tokens", "query_history", "oauth_accounts"}
+    SHARED_INTERNAL_TABLES = {"users"}
 
     def validate(self, sql: str) -> tuple[bool, str]:
         """
@@ -52,7 +54,7 @@ class SQLSafetyService:
         assessment = self.assess_risk(sql)
         return assessment["safe"], assessment["message"]
 
-    def assess_risk(self, sql: str) -> dict[str, Any]:
+    def assess_risk(self, sql: str, *, schema: Any = None) -> dict[str, Any]:
         """
         Parse SQL with SQLGlot and return a deterministic risk assessment:
         {safe, message, operation, risk_score, risk_level, risk_reasons}.
@@ -90,7 +92,10 @@ class SQLSafetyService:
             return self._blocked("Multiple SQL statements are not allowed.")
 
         root = parsed_statements[0]
-        if not isinstance(root, (exp.Select, exp.Union, exp.Insert, exp.Update, exp.Delete)):
+        if not isinstance(
+            root,
+            (exp.Select, exp.Union, exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Alter),
+        ):
             op_name = getattr(root, "key", type(root).__name__).upper()
             return self._blocked(
                 f"SQL operation '{op_name}' is not allowed.",
@@ -99,7 +104,7 @@ class SQLSafetyService:
 
         operation = self._operation_name(root)
 
-        # Walk the AST to detect forbidden operations or nested DML abuse.
+        # Walk the AST to detect forbidden operations or nested DML/DDL abuse.
         for node in root.walk():
             if isinstance(node, self.FORBIDDEN_AST_NODES):
                 node_type = type(node).__name__.upper()
@@ -107,7 +112,7 @@ class SQLSafetyService:
                     f"Forbidden SQL operation detected: {node_type}.",
                     operation=operation,
                 )
-            if node is not root and isinstance(node, self.DML_AST_NODES):
+            if node is not root and isinstance(node, self.DML_AST_NODES + self.DDL_HITL_AST_NODES):
                 node_type = type(node).__name__.upper()
                 return self._blocked(
                     f"Nested {node_type} inside another statement is not allowed.",
@@ -122,6 +127,11 @@ class SQLSafetyService:
                     operation=operation,
                 )
 
+        # Internal app-state table collision guard (public/unqualified schema).
+        internal_block = self._check_internal_table_access(root, operation, schema=schema)
+        if internal_block is not None:
+            return internal_block
+
         if isinstance(root, (exp.Select, exp.Union)):
             return {
                 "safe": True,
@@ -132,13 +142,19 @@ class SQLSafetyService:
                 "risk_reasons": ["Read-only SELECT query"],
             }
 
-        # Validate write target schema for INSERT / UPDATE / DELETE.
+        # Validate target schema for DML and HITL-gated DDL.
         target_table = self._get_target_table(root)
         if target_table is not None and target_table.db.lower() in self.SYSTEM_SCHEMAS:
             return self._blocked(
                 f"Writes targeting system schema '{target_table.db}' are not allowed.",
                 operation=operation,
             )
+
+        if isinstance(root, exp.Create):
+            return self._score_create(root)
+
+        if isinstance(root, exp.Alter):
+            return self._score_alter(root)
 
         if isinstance(root, exp.Insert):
             return self._score_insert(root)
@@ -182,6 +198,88 @@ class SQLSafetyService:
         if isinstance(target, exp.Schema):
             target = target.this
         return target if isinstance(target, exp.Table) else None
+
+    def _schema_has_internal_auth_users(self, schema: Any) -> bool:
+        tables = schema.get("tables") if isinstance(schema, dict) else None
+        if not isinstance(tables, dict):
+            return False
+        users_info = tables.get("users")
+        if not isinstance(users_info, dict):
+            return False
+        col_names = {
+            str(col.get("name", "") if isinstance(col, dict) else col).lower()
+            for col in (users_info.get("columns") or [])
+        }
+        return "hashed_password" in col_names
+
+    def _check_internal_table_access(
+        self,
+        root: exp.Expression,
+        operation: str,
+        *,
+        schema: Any = None,
+    ) -> dict[str, Any] | None:
+        has_auth_users = self._schema_has_internal_auth_users(schema)
+        is_write = not isinstance(root, (exp.Select, exp.Union))
+        for table in root.find_all(exp.Table):
+            table_name = (table.name or "").lower()
+            table_schema = (table.db or "").lower()
+            if table_schema and table_schema != "public":
+                continue
+            if table_name in self.STRICT_INTERNAL_TABLES:
+                return self._blocked(
+                    f"Access to internal BaseWise table '{table_name}' is blocked from workspace queries.",
+                    operation=operation,
+                )
+            if table_name in self.SHARED_INTERNAL_TABLES and (has_auth_users and (is_write or table_name == "users")):
+                if is_write:
+                    return self._blocked(
+                        "Modifications targeting BaseWise's internal 'users' auth table are blocked.",
+                        operation=operation,
+                    )
+                return self._blocked(
+                    "Workspace queries cannot read BaseWise's internal 'users' auth table (contains hashed credentials).",
+                    operation=operation,
+                )
+        return None
+
+    def _score_create(self, root: exp.Create) -> dict[str, Any]:
+        kind = str(root.args.get("kind") or "").strip().upper()
+        if kind and kind not in self.ALLOWED_CREATE_KINDS:
+            return self._blocked(
+                f"CREATE {kind} is not allowed. Only CREATE TABLE/VIEW/INDEX statements can be submitted for confirmation.",
+                operation="CREATE",
+            )
+        return {
+            "safe": True,
+            "message": "Schema-creating DDL requires explicit human-in-the-loop confirmation.",
+            "operation": "CREATE",
+            "risk_score": 85,
+            "risk_level": "high",
+            "risk_reasons": [
+                f"CREATE {kind or 'TABLE'} modifies database schema structure",
+                "Requires dry-run validation and explicit confirmation before commit",
+            ],
+        }
+
+    def _score_alter(self, root: exp.Alter) -> dict[str, Any]:
+        kind = str(root.args.get("kind") or "TABLE").strip().upper()
+        if kind != "TABLE":
+            return self._blocked(
+                f"ALTER {kind} is not allowed. Only ALTER TABLE statements can be submitted for confirmation.",
+                operation="ALTER",
+            )
+        return {
+            "safe": True,
+            "message": "Schema-altering DDL requires explicit human-in-the-loop confirmation.",
+            "operation": "ALTER",
+            "risk_score": 90,
+            "risk_level": "high",
+            "risk_reasons": [
+                "ALTER TABLE modifies live table schema and may affect existing data or indexes",
+                "Requires dry-run validation and explicit confirmation before commit",
+            ],
+        }
 
     def _score_insert(self, root: exp.Insert) -> dict[str, Any]:
         expr = root.expression

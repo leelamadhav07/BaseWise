@@ -8,11 +8,11 @@
 
 :root {
   --bg-canvas: #ffffff;
-  --surface-grey: #f5f5f5;
-  --surface-mist: #f4f7f7;
+  --surface-grey: #f8f9fa;
+  --surface-mist: #f8f9fa;
   --surface-row: #fbfbfb;
   --hairline: #e5e5e5;
-  --hairline-soft: #f0f0f0;
+  --hairline-soft: #eeeeee;
   --prism-cyan: #00bbcb;
 }
 
@@ -27,9 +27,9 @@
     height: 100%;
     font-family: var(--font-sans);
     font-weight: 400;
-    font-size: 16px;
-    line-height: 1.6;
-    color: #3a3b3c;
+    font-size: 15px;
+    line-height: 1.55;
+    color: #111111;
     background-color: var(--bg-canvas);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -39,9 +39,10 @@
   h2,
   h3,
   .font-display {
-    font-family: var(--font-display);
+    font-family: var(--font-sans);
     font-weight: 500;
-    color: #151515;
+    letter-spacing: -0.025em;
+    color: #111111;
   }
 
   button,
@@ -51,6 +52,20 @@
   textarea {
     transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a[href],
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [role="button"][aria-disabled="true"],
+  select:disabled {
+    cursor: not-allowed;
   }
 }
 

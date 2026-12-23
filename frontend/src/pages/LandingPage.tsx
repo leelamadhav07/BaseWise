@@ -218,7 +218,7 @@ export function LandingPage() {
               <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
                 <Link
                   to={isAuthenticated ? "/workspace" : "/register"}
-                  className="inline-flex items-center rounded-full bg-[#151515] px-7 py-3 text-[15px] font-medium text-[#F9FAF5] shadow-[0_8px_22px_-6px_rgba(245,158,11,0.35),0_2px_6px_rgba(0,0,0,0.16)] transition hover:bg-[#2A2B2D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
+                  className="inline-flex items-center rounded-md bg-[#111111] px-6 py-2.5 text-[14px] font-medium text-white transition hover:bg-[#2A2B2D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
                 >
                   Launch Workbench
                 </Link>
@@ -648,7 +648,7 @@ export function LandingPage() {
                 <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
                   <Link
                     to={isAuthenticated ? "/workspace" : "/register"}
-                    className="inline-flex items-center rounded-full bg-[#151515] px-7 py-3 text-[15px] font-medium text-[#F9FAF5] shadow-[0_8px_22px_-6px_rgba(245,158,11,0.35),0_2px_6px_rgba(0,0,0,0.16)] transition hover:bg-[#2A2B2D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
+                    className="inline-flex items-center rounded-md bg-[#111111] px-6 py-2.5 text-[14px] font-medium text-white transition hover:bg-[#2A2B2D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30 active:scale-[0.98]"
                   >
                     {isAuthenticated ? "Open Workbench" : "Get started free"}
                   </Link>

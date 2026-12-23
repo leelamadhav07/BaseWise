@@ -91,6 +91,8 @@ def database_status(
         message="Database connected" if connected else "Database is not connected",
         host=status.get("host"),
         database=status.get("database"),
+        provider=status.get("provider"),
+        mode=status.get("mode"),
     )
 
 

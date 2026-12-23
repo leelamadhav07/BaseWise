@@ -43,6 +43,8 @@ DEFAULT_MAX_AUTO_ROWS = 50
 DEFAULT_CONFIRMATION_TTL_SECONDS = 300
 DEFAULT_MAX_SQL_RETRIES = 2
 DML_OPERATIONS = {"INSERT", "UPDATE", "DELETE"}
+DDL_OPERATIONS = {"CREATE", "ALTER"}
+MUTATION_OPERATIONS = DML_OPERATIONS | DDL_OPERATIONS
 
 _DB_URL_RE = re.compile(r"postgres(?:ql)?://[^\s\"']+", re.IGNORECASE)
 _SECRET_KV_RE = re.compile(r"(password|passwd|secret|api_key)\s*=\s*[^\s,;]+", re.IGNORECASE)
@@ -163,7 +165,7 @@ class QueryService:
         attempted_sql = {current_sql}
 
         while True:
-            assessment = self._assess_sql(current_sql)
+            assessment = self._assess_sql(current_sql, schema=full_schema)
             if not assessment["safe"]:
                 # CRITICAL INVARIANT: Never execute unsafe initial or repaired SQL
                 response = self._build_response(
@@ -181,7 +183,8 @@ class QueryService:
                 return response
 
             operation = assessment["operation"]
-            is_mutation = operation in DML_OPERATIONS
+            is_mutation = operation in MUTATION_OPERATIONS
+            is_ddl = operation in DDL_OPERATIONS
             risk_score = assessment["risk_score"]
 
             # High/medium-risk mutations (> auto_execute_max_risk) require a dry-run and confirmation
@@ -235,9 +238,17 @@ class QueryService:
                     pipeline_meta=pipeline_meta,
                 )
                 prompt_msg = (
-                    f"Confirmation required before executing {operation} "
-                    f"(risk level: {assessment['risk_level']}, score: {risk_score}). "
-                    f"Dry-run estimated {estimated_rows} row(s) affected."
+                    (
+                        f"Schema DDL confirmation required before executing {operation} "
+                        f"(risk level: {assessment['risk_level']}, score: {risk_score}). "
+                        "Dry-run validated inside a rolled-back transaction."
+                    )
+                    if is_ddl
+                    else (
+                        f"Confirmation required before executing {operation} "
+                        f"(risk level: {assessment['risk_level']}, score: {risk_score}). "
+                        f"Dry-run estimated {estimated_rows} row(s) affected."
+                    )
                 )
                 response = self._build_response(
                     question=question,
@@ -587,7 +598,7 @@ class QueryService:
         if not assessment.get("safe"):
             return False
         if (
-            assessment.get("operation") in DML_OPERATIONS
+            assessment.get("operation") in MUTATION_OPERATIONS
             and int(assessment.get("risk_score") or 0) > self.auto_execute_max_risk
         ):
             return False
@@ -684,7 +695,7 @@ class QueryService:
         question = entry["question"]
         assessment = entry["assessment"]
         operation = assessment["operation"]
-        is_mutation = operation in DML_OPERATIONS
+        is_mutation = operation in MUTATION_OPERATIONS
         retries_used = int(entry.get("retries_used", 0))
         llm_provider = entry.get("llm_provider")
         llm_model = entry.get("llm_model")
@@ -770,8 +781,11 @@ class QueryService:
         except Exception as exc:
             logger.warning("Failed to persist query history entry: %s", exc)
 
-    def _assess_sql(self, sql: str) -> dict[str, Any]:
+    def _assess_sql(self, sql: str, schema: Any = None) -> dict[str, Any]:
         if hasattr(self.sql_safety_service, "assess_risk"):
+            params = inspect.signature(self.sql_safety_service.assess_risk).parameters
+            if "schema" in params:
+                return self.sql_safety_service.assess_risk(sql, schema=schema)
             return self.sql_safety_service.assess_risk(sql)
         is_safe, message = self.sql_safety_service.validate(sql)
         return {

@@ -13,8 +13,9 @@ import { useAuth } from "./AuthContext";
 import type { SchemaResponse } from "../types/api";
 
 export interface ConnectionMeta {
-  host: string | null;
   database: string | null;
+  provider: string | null;
+  mode: string | null;
   tableCount: number | null;
 }
 
@@ -147,8 +148,9 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
       setIsConnected(true);
       const loaded = await fetchSchemaForConnection();
       const meta: ConnectionMeta = {
-        host: status.host ?? null,
         database: status.database ?? null,
+        provider: status.provider ?? null,
+        mode: status.mode ?? null,
         tableCount: loaded ? Object.keys(loaded.tables).length : null,
       };
       setConnectionMeta(meta);
@@ -165,8 +167,9 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
     if (!loaded) return;
     setConnectionMeta((previous) => {
       const next: ConnectionMeta = {
-        host: previous?.host ?? null,
         database: previous?.database ?? null,
+        provider: previous?.provider ?? null,
+        mode: previous?.mode ?? null,
         tableCount: Object.keys(loaded.tables).length,
       };
       persist(true, next);

@@ -146,7 +146,7 @@ export function HistoryDetailDrawer({
                     ? "Re-run in Workspace"
                     : "Connect a database first to execute or re-run queries."
                 }
-                className="btn-prisma-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] shadow-[0_6px_18px_-6px_rgba(245,158,11,0.3)]"
+                className="btn-prisma-primary inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-[13px]"
               >
                 {isBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />

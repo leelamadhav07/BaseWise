@@ -49,6 +49,33 @@ export function fetchCurrentUser(): Promise<UserResponse> {
   return apiRequest<UserResponse>("/auth/me", { method: "GET" });
 }
 
+export interface OAuthProvidersStatus {
+  google: boolean;
+  github: boolean;
+  supabase: boolean;
+}
+
+export function fetchOAuthProviders(): Promise<OAuthProvidersStatus> {
+  return apiRequest<OAuthProvidersStatus>("/auth/oauth/providers", {
+    method: "GET",
+    skipAuth: true,
+    skipRefresh: true,
+  });
+}
+
+export function startOAuthFlow(
+  provider: "google" | "github",
+): Promise<{ provider: string; authorization_url: string; state: string }> {
+  return apiRequest<{ provider: string; authorization_url: string; state: string }>(
+    `/auth/oauth/${provider}/login`,
+    {
+      method: "GET",
+      skipAuth: true,
+      skipRefresh: true,
+    },
+  );
+}
+
 export function changePassword(
   payload: ChangePasswordRequest,
 ): Promise<{ message: string }> {

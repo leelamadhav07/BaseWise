@@ -97,6 +97,15 @@ class DatabaseManager:
 
         return db
 
+    def connect_adapter(self, user_id: int, adapter: Any) -> Any:
+        """Register an already-configured database adapter (e.g., Supabase OAuth)."""
+        self.disconnect(user_id)
+        adapter.connect()
+        with self._lock:
+            self._connections[user_id] = adapter
+            self._urls.pop(user_id, None)
+        return adapter
+
     def get_database(self, user_id: Optional[int] = None) -> Database:
         if user_id is None:
             raise NoActiveDatabaseError(NO_ACTIVE_DATABASE_MESSAGE)
@@ -171,45 +180,70 @@ def disconnect_user_database(user_id: Optional[int] = None) -> None:
     database_manager.disconnect(user_id=user_id)
 
 
-def _describe_connection(database: Any) -> tuple[Optional[str], Optional[str]]:
-    """Return non-sensitive (host, database name) labels for a connection."""
+def _describe_connection(database: Any) -> dict[str, Optional[str]]:
+    """Return non-sensitive connection metadata (never credentials or URIs)."""
+    provider = getattr(database, "provider", None)
+    mode = getattr(database, "connection_mode", None)
+    display_name = getattr(database, "display_name", None)
+    if provider == "supabase" and mode == "oauth":
+        return {
+            "host": None,
+            "database": display_name or "Supabase",
+            "provider": "supabase",
+            "mode": "oauth",
+        }
+
     raw_url = getattr(database, "database_url", None)
     if not raw_url:
-        return None, None
+        return {"host": None, "database": display_name, "provider": "postgresql", "mode": "direct"}
     try:
         parsed = urlparse(str(raw_url))
     except Exception:
-        return None, None
+        return {"host": None, "database": None, "provider": "postgresql", "mode": "direct"}
     host = parsed.hostname or None
     database_name = (parsed.path or "").lstrip("/") or None
-    return host, database_name
+    inferred_provider = (
+        "supabase"
+        if host and ("supabase.co" in host.lower() or "supabase.com" in host.lower())
+        else "postgresql"
+    )
+    return {
+        "host": host,
+        "database": database_name,
+        "provider": inferred_provider,
+        "mode": "direct",
+    }
 
 
 def get_database_status(user_id: Optional[int] = None) -> dict[str, Any]:
     """Return non-sensitive connection status for the authenticated user's database.
 
-    Actively validates that the connection is live (not stale after a server restart
-    or dropped session) by executing a lightweight SELECT 1 query. Returns
-    connected=False when no database is configured or the connection is dead.
     Never returns credentials or the full connection URI.
     """
     try:
         database = database_manager.get_database(user_id=user_id)
-        with database.connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            rows = cursor.fetchall()
-        if not rows:
-            raise DatabaseError("SELECT 1 returned no rows.")
-        try:
-            database.connection.rollback()
-        except Exception:
-            pass
-        host, database_name = _describe_connection(database)
-        return {"connected": True, "host": host, "database": database_name}
+        if getattr(database, "connection_mode", None) != "oauth":
+            with database.connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                rows = cursor.fetchall()
+            if not rows:
+                raise DatabaseError("SELECT 1 returned no rows.")
+            try:
+                database.connection.rollback()
+            except Exception:
+                pass
+        meta = _describe_connection(database)
+        return {"connected": True, **meta}
     except Exception:
         # Connection is stale or dead; clean it up so the next request starts fresh.
         try:
             database_manager.disconnect(user_id=user_id)
         except Exception:
             pass
-        return {"connected": False, "host": None, "database": None}
+        return {
+            "connected": False,
+            "host": None,
+            "database": None,
+            "provider": None,
+            "mode": None,
+        }

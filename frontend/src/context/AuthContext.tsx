@@ -20,6 +20,7 @@ import {
   getStoredRefreshToken,
   getStoredUser,
   saveAuthSession,
+  saveAuthTokens,
   saveStoredUser,
   setSessionExpiredHandler,
 } from "../api/client";
@@ -35,6 +36,7 @@ interface AuthContextValue {
   isLoading: boolean;
   login: (payload: LoginRequest) => Promise<void>;
   register: (payload: RegisterRequest) => Promise<UserResponse>;
+  hydrateSessionFromTokens: (accessToken: string, refreshToken: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -94,6 +96,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return registerUser(payload);
   }, []);
 
+  const hydrateSessionFromTokens = useCallback(
+    async (accessToken: string, refreshToken: string) => {
+      saveAuthTokens(accessToken, refreshToken);
+      try {
+        const currentUser = await fetchCurrentUser();
+        saveStoredUser(currentUser);
+        setUser(currentUser);
+      } catch (err) {
+        clearAuthSession();
+        setUser(null);
+        throw err;
+      }
+    },
+    [],
+  );
+
   const logout = useCallback(async () => {
     const refreshToken = getStoredRefreshToken();
     if (refreshToken) {
@@ -115,9 +133,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isLoading,
       login,
       register,
+      hydrateSessionFromTokens,
       logout,
     }),
-    [user, isLoading, login, register, logout],
+    [user, isLoading, login, register, hydrateSessionFromTokens, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

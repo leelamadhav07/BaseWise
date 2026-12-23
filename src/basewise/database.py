@@ -59,11 +59,18 @@ class Database:
             err_msg_lower = err_msg.lower()
 
             if (
+                "tenant/user not found" in err_msg_lower
+                or "tenant or user not found" in err_msg_lower
+            ):
+                raise DatabaseAuthenticationError(
+                    "Supabase pooler tenant/user not found. Verify the pooler host (aws-0 vs aws-1) and username (postgres.<project_ref>)."
+                ) from e
+            elif (
                 "password authentication failed" in err_msg_lower
                 or "tenant/user" in err_msg_lower
                 or "authentication failed" in err_msg_lower
             ):
-                raise DatabaseAuthenticationError("Authentication failed: invalid credentials.") from e
+                raise DatabaseAuthenticationError("Authentication failed: invalid database password.") from e
             elif any(hint in err_msg_lower for hint in _DATABASE_TIMEOUT_HINTS):
                 raise DatabaseTimeoutError(
                     "Connection timed out or network unreachable."
@@ -88,4 +95,4 @@ class Database:
         try:
             return self.connection.closed == 0
         except Exception:
-            return False
+            return False

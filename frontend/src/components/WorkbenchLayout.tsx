@@ -62,6 +62,7 @@ function WorkbenchShell() {
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [supabaseOAuthError, setSupabaseOAuthError] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [schemaRefreshing, setSchemaRefreshing] = useState(false);
   const [schemaError, setSchemaError] = useState<string | null>(null);
@@ -69,13 +70,39 @@ function WorkbenchShell() {
     null,
   );
 
+  const providerLabel =
+    connectionMeta?.provider === "supabase" ? "Supabase" : "PostgreSQL";
+  const modeLabel = connectionMeta?.mode === "oauth" ? "OAuth" : "Direct";
+  const dbLabel = connectionMeta?.database ?? providerLabel;
   const statusMessage = isConnected
-    ? `Connected to ${connectionMeta?.database ?? connectionMeta?.host ?? "PostgreSQL"}`
+    ? `Connected to ${dbLabel} (${providerLabel} · ${modeLabel})`
     : isChecking
       ? "Checking database connection"
       : "Not connected";
 
   const isWorkspaceRoute = location.pathname === "/workspace";
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const supabaseParam = params.get("supabase");
+    if (supabaseParam === "connected" || supabaseParam === "error") {
+      if (supabaseParam === "error") {
+        setSupabaseOAuthError(
+          params.get("reason") || "Supabase OAuth authorization failed. Please try again.",
+        );
+      } else {
+        setSupabaseOAuthError(null);
+      }
+      setConnectModalOpen(true);
+      params.delete("supabase");
+      params.delete("reason");
+      const nextSearch = params.toString();
+      navigate(
+        { pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : "" },
+        { replace: true },
+      );
+    }
+  }, [location.pathname, location.search, navigate]);
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -157,8 +184,8 @@ function WorkbenchShell() {
 
   return (
     <div className="flex min-h-screen flex-col bg-white text-[#3A3B3C]">
-      {/* Compact 56px Studio Top Bar */}
-      <header className="sticky top-0 z-40 h-14 border-b border-[#E5E5E5] bg-white/95 backdrop-blur-md">
+      {/* Clean 56px Flat Hairline Top Bar */}
+      <header className="sticky top-0 z-40 h-14 border-b border-[#E5E5E5] bg-white">
         <div className="flex h-full items-center justify-between gap-3 px-4 sm:px-6">
           {/* Left: Inspector Toggle + Brand + Segmented Tabs */}
           <div className="flex min-w-0 items-center gap-3">
@@ -243,56 +270,36 @@ function WorkbenchShell() {
 
           {/* Right: Live DB Connection Pill + Connect + User Menu */}
           <div className="flex items-center gap-2.5">
-            <div
-              title={statusMessage}
-              className="hidden items-center gap-2 rounded-full border border-[#E5E5E5] bg-[#F4F7F7] px-3 py-1 text-[12px] font-medium text-[#151515] sm:inline-flex"
-            >
-              <span className="relative flex h-2 w-2">
-                {(isConnected || isChecking) && (
-                  <span
-                    className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-70 ${
-                      isConnected ? "bg-[#00BBCB]" : "bg-[#F59E0B]"
-                    }`}
-                  />
-                )}
-                <span
-                  className={`relative inline-flex h-2 w-2 rounded-full ${
-                    isConnected
-                      ? "bg-[#00BBCB]"
-                      : isChecking
-                        ? "bg-[#F59E0B]"
-                        : "bg-[#DBDBDB]"
-                  }`}
-                />
-              </span>
-              <span className="max-w-[160px] truncate">
-                {isConnected
-                  ? connectionMeta?.database ?? "Postgres Connected"
-                  : isChecking
-                    ? "Checking..."
-                    : "Not Connected"}
-              </span>
-            </div>
-
-            {isChecking && !isConnected ? (
-              <span className="inline-flex animate-pulse items-center gap-1.5 rounded-full border border-[#E5E5E5] bg-[#F4F7F7] px-4 py-1.5 text-[13px] font-medium text-[#646567]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />
-                <span>Checking connection...</span>
+            {/* Single Clean Connection Status Pill */}
+            {isConnected ? (
+              <button
+                type="button"
+                onClick={() => setConnectModalOpen(true)}
+                title={statusMessage}
+                className="hidden items-center gap-2 rounded-md border border-[#E5E5E5] bg-[#F8F9FA] px-2.5 py-1 text-[12px] font-medium text-[#111111] hover:border-[#D4D4D8] sm:inline-flex"
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                <span className="max-w-[140px] truncate">{dbLabel}</span>
+                <span className="rounded border border-[#E5E5E5] bg-white px-1.5 py-px font-mono text-[10px] font-normal text-[#666666]">
+                  {providerLabel}
+                </span>
+                <span className="font-mono text-[10px] font-normal text-[#666666]">
+                  {modeLabel}
+                </span>
+              </button>
+            ) : isChecking ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E5E5] bg-[#F8F9FA] px-2.5 py-1 text-[12px] font-medium text-[#666666]">
+                <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.75} />
+                <span>Checking…</span>
               </span>
             ) : (
               <button
                 type="button"
                 onClick={() => setConnectModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-[13px] ${
-                  isConnected
-                    ? "btn-prisma-secondary rounded-full"
-                    : "btn-prisma-primary rounded-full shadow-[0_6px_18px_-6px_rgba(245,158,11,0.35)]"
-                }`}
+                className="btn-prisma-primary inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-[13px]"
               >
                 <Database className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span className="hidden md:inline">
-                  {isConnected ? "Manage DB" : "Connect Database"}
-                </span>
+                <span>Connect</span>
               </button>
             )}
 
@@ -372,10 +379,10 @@ function WorkbenchShell() {
         </div>
       </header>
 
-      {/* Studio Body: Collapsible Warm Schema Inspector + Warm Light-Orange Canvas */}
-      <div className="relative flex min-h-0 flex-1 bg-gradient-to-br from-[#FFF9F2] via-white to-[#FDF6F0]/70">
+      {/* Studio Body: Flat Clean Workspace Canvas */}
+      <div className="relative flex min-h-0 flex-1 bg-[#F8F9FA]">
         {isWorkspaceRoute && !inspectorCollapsed && (
-          <aside className="hidden w-[272px] shrink-0 border-r border-[#E5E5E5] bg-[#FFFBF7] lg:sticky lg:top-14 lg:flex lg:h-[calc(100vh-3.5rem)] lg:flex-col">
+          <aside className="hidden w-[264px] shrink-0 border-r border-[#E5E5E5] bg-white lg:sticky lg:top-14 lg:flex lg:h-[calc(100vh-3.5rem)] lg:flex-col">
             <SchemaExplorer
               schema={schema}
               isConnected={isConnected}
@@ -447,7 +454,11 @@ function WorkbenchShell() {
       <ConnectDatabaseModal
         isOpen={connectModalOpen}
         isConnected={isConnected}
-        onClose={() => setConnectModalOpen(false)}
+        initialError={supabaseOAuthError}
+        onClose={() => {
+          setSupabaseOAuthError(null);
+          setConnectModalOpen(false);
+        }}
         onConnected={handleConnected}
         onDisconnected={handleDisconnected}
       />

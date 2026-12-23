@@ -33,7 +33,7 @@ export function Navbar({ onSectionClick }: NavbarProps) {
 
   return (
     <div className="sticky top-4 z-50 px-4 sm:px-6">
-      <header className="mx-auto max-w-5xl rounded-full border border-[#E5E5E5] bg-white/95 px-4 py-2 shadow-[0_8px_28px_-6px_rgba(15,23,42,0.08)] backdrop-blur-md sm:px-6">
+      <header className="mx-auto max-w-5xl rounded-full border border-[#E5E5E5] bg-white px-4 py-2 sm:px-6">
         <div className="flex h-11 items-center justify-between gap-4">
           <Link
             to="/"

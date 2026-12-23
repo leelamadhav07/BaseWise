@@ -54,6 +54,8 @@ export interface DatabaseStatusResponse {
   message: string;
   host?: string | null;
   database?: string | null;
+  provider?: "supabase" | "postgresql" | string | null;
+  mode?: "oauth" | "direct" | string | null;
 }
 
 export interface SchemaColumn {

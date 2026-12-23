@@ -16,6 +16,8 @@ from app.routers.auth import router as auth_router
 from app.routers.database import router as database_router
 from app.routers.health import router as health_router
 from app.routers.history import router as history_router
+from app.routers.integrations import router as integrations_router
+from app.routers.oauth import router as oauth_router
 from app.routers.query import router as query_router
 from app.routers.schema import router as schema_router
 
@@ -93,6 +95,8 @@ def create_app() -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(auth_router)
+    application.include_router(oauth_router)
+    application.include_router(integrations_router)
     application.include_router(schema_router)
     application.include_router(database_router)
     application.include_router(query_router)

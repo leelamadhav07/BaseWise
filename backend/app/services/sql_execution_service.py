@@ -114,16 +114,21 @@ class SQLExecutionService:
         if not connection:
             raise SQLExecutionError("Database connection is not available.")
 
-        if (dry_run or max_commit_rows is not None) and getattr(connection, "autocommit", False):
+        is_oauth_adapter = getattr(database, "connection_mode", None) == "oauth"
+        if not is_oauth_adapter and (dry_run or max_commit_rows is not None) and getattr(connection, "autocommit", False):
             raise SQLExecutionError("Transactional mode (autocommit=False) is required for guarded DML execution.")
 
         cursor = None
         start_time = time_module.perf_counter()
         try:
             cursor = connection.cursor()
-            if effective_timeout_ms > 0:
+            if effective_timeout_ms > 0 and not is_oauth_adapter:
                 cursor.execute(f"SET LOCAL statement_timeout = {effective_timeout_ms}")
-            cursor.execute(sql)
+            if is_oauth_adapter and dry_run:
+                statement = sql.strip().rstrip(";")
+                cursor.execute(f"BEGIN; {statement}; ROLLBACK;")
+            else:
+                cursor.execute(sql)
 
             if cursor.description is not None:
                 columns = [desc[0] for desc in cursor.description]
@@ -195,4 +200,4 @@ class SQLExecutionService:
                 try:
                     cursor.close()
                 except Exception:
-                    pass
+                    pass

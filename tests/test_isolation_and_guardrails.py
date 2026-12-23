@@ -272,16 +272,13 @@ def test_ddl_prompts_return_blocked_ddl_message(client, monkeypatch, tmp_path):
     )
 
     for ddl_question in [
-        "Create a table leela",
-        "change data type of quantity to double",
         "drop table orders",
-        "alter table books add column hack text",
         "truncate table orders",
     ]:
         resp = client.post("/query/", headers=headers, json={"question": ddl_question})
         assert resp.status_code == 400, f"DDL prompt {ddl_question!r} did not return 400"
         detail = resp.json()["detail"]
-        assert "Schema-modifying statements" in detail, f"Wrong message for {ddl_question!r}: {detail}"
+        assert "Destructive schema statements" in detail, f"Wrong message for {ddl_question!r}: {detail}"
         assert "doesn't appear to be a database query" not in detail
 
     mock_llm.generate_sql.assert_not_called()

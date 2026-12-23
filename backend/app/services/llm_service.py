@@ -53,20 +53,19 @@ _GREETINGS_AND_FILLER = {
 }
 
 DDL_ERROR_MESSAGE = (
-    "Schema-modifying statements (CREATE, ALTER, DROP, TRUNCATE) are blocked by BaseWise's SQL safety policy. "
-    "BaseWise supports read-only SELECT queries and guarded, dry-run confirmed INSERT/UPDATE/DELETE operations."
+    "Destructive schema statements (DROP, TRUNCATE) are blocked by BaseWise's SQL safety policy. "
+    "BaseWise supports read-only SELECT queries, guarded DML (INSERT/UPDATE/DELETE), and HITL-confirmed CREATE TABLE / ALTER TABLE statements."
 )
 
-_DDL_VERBS = {"create", "alter", "drop", "truncate", "change", "modify"}
+_DESTRUCTIVE_DDL_VERBS = {"drop", "truncate"}
 _DDL_OBJECTS = {"table", "column", "index", "view", "schema", "database", "type", "constraint", "trigger"}
 
 
 def _is_ddl_intent(question: str) -> bool:
-    """Detect natural-language requests that intend to modify the database schema (DDL).
+    """Detect natural-language requests for destructive DDL (DROP, TRUNCATE).
 
-    Distinguishes schema-altering requests (e.g. "Create a table leela",
-    "change data type of quantity to double", "drop table orders") from
-    conversational/off-topic prompts so each receives an accurate error message.
+    CREATE TABLE and ALTER TABLE requests are allowed through to SQL generation
+    and routed through high-risk HITL dry-run confirmation instead of hard-blocking.
     """
     normalized = re.sub(r"[^\w\s]", " ", question).strip().lower()
     normalized = re.sub(r"\s+", " ", normalized)
@@ -74,16 +73,14 @@ def _is_ddl_intent(question: str) -> bool:
         return False
 
     tokens = normalized.split()
-    has_ddl_verb = any(t in _DDL_VERBS for t in tokens)
+    has_ddl_verb = any(t in _DESTRUCTIVE_DDL_VERBS for t in tokens)
     if not has_ddl_verb:
         return False
     has_ddl_object = any(t in _DDL_OBJECTS for t in tokens)
     if not has_ddl_object:
         return False
 
-    # A DDL verb must appear before a DDL object in the token stream (allows
-    # articles/intervening words such as "Create a table leela").
-    verb_indices = [i for i, t in enumerate(tokens) if t in _DDL_VERBS]
+    verb_indices = [i for i, t in enumerate(tokens) if t in _DESTRUCTIVE_DDL_VERBS]
     object_indices = [i for i, t in enumerate(tokens) if t in _DDL_OBJECTS]
     return any(v < o for v in verb_indices for o in object_indices)
 
@@ -452,12 +449,11 @@ USER QUESTION:
 RULES:
 1. Use ONLY tables and columns present in the provided schema.
 2. Never invent tables or columns.
-3. Generate PostgreSQL-compatible SQL for SELECT, INSERT, UPDATE, or DELETE requests.
+3. Generate PostgreSQL-compatible SQL for SELECT, CTE (WITH), window functions, INSERT, UPDATE, DELETE, CREATE TABLE, or ALTER TABLE requests.
 4. Generate only one SQL statement.
 5. Do not execute the query.
-6. Do not modify the database schema.
-7. Never use DDL or privilege statements (DROP, ALTER, CREATE, TRUNCATE,
-   GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+6. Never use destructive DDL or privilege statements (DROP, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+7. CREATE TABLE and ALTER TABLE statements are allowed and will be gated behind human-in-the-loop dry-run confirmation.
 8. For INSERT, UPDATE, and DELETE, include RETURNING * where appropriate so affected records can be verified.
 9. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE statements (never omit WHERE or use WHERE 1=1 / WHERE TRUE).
 10. If the user's request is a greeting, conversational filler, or unrelated to querying/updating the provided database schema, DO NOT fabricate a SQL query or a SELECT ... LIMIT 0 dummy query. Return ONLY the exact token: OFF_TOPIC
@@ -504,8 +500,8 @@ DATABASE ERROR:
 RULES:
 1. Use ONLY tables and columns present in the provided schema.
 2. Fix PostgreSQL syntax, column names, table names, joins, or type mismatches shown in the error.
-3. Generate only one PostgreSQL SQL statement (SELECT, INSERT, UPDATE, or DELETE).
-4. Never use DDL or privilege statements (DROP, ALTER, CREATE, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+3. Generate only one PostgreSQL SQL statement (SELECT, INSERT, UPDATE, DELETE, CREATE TABLE, or ALTER TABLE).
+4. Never use destructive DDL or privilege statements (DROP, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
 5. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE statements.
 6. Return ONLY the repaired SQL query with no markdown code fences or explanations.
 """
@@ -545,9 +541,9 @@ USER QUESTION:
 RULES:
 1. Use ONLY tables and columns present in the provided schema.
 2. Never invent tables or columns.
-3. Generate one PostgreSQL-compatible statement for SELECT, INSERT, UPDATE, or DELETE requests.
-4. Do not execute the query and do not modify the database schema.
-5. Never use DDL or privilege statements (DROP, ALTER, CREATE, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+3. Generate one PostgreSQL-compatible statement for SELECT, CTE (WITH), INSERT, UPDATE, DELETE, CREATE TABLE, or ALTER TABLE requests.
+4. Do not execute the query.
+5. Never use destructive DDL or privilege statements (DROP, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
 6. For INSERT, UPDATE, and DELETE include RETURNING * where appropriate.
 7. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE.
 8. If the question cannot be answered with the provided schema, return SELECT 1 and explain why.
