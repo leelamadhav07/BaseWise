@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.dependencies.auth import get_current_active_user
 from app.dependencies.database import (
@@ -30,11 +30,15 @@ def _require_active_connection(user_id: int) -> None:
 @router.get("/")
 def get_schema(
     current_user: UserResponse = Depends(get_current_active_user),
+    refresh: bool = Query(False, description="Bypass the schema cache and introspect the live database."),
 ):
     _require_active_connection(current_user.id)
     try:
         database = resolve_user_database(get_database, current_user.id)
         schema_service = SchemaService(database, user_id=current_user.id)
+        if refresh:
+            SchemaService.invalidate_cache(database=database, user_id=current_user.id)
+            return schema_service.get_schema(force_refresh=True)
         return schema_service.get_schema()
     except (NoActiveDatabaseError, DatabaseError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

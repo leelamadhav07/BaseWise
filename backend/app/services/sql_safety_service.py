@@ -19,8 +19,6 @@ class SQLSafetyService:
     """
 
     FORBIDDEN_KEYWORDS = {
-        "DROP",
-        "TRUNCATE",
         "GRANT",
         "REVOKE",
         "COPY",
@@ -30,7 +28,6 @@ class SQLSafetyService:
     }
 
     FORBIDDEN_AST_NODES = (
-        exp.Drop,
         exp.TruncateTable,
         exp.Grant,
         exp.Revoke,
@@ -94,7 +91,7 @@ class SQLSafetyService:
         root = parsed_statements[0]
         if not isinstance(
             root,
-            (exp.Select, exp.Union, exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Alter),
+            (exp.Select, exp.Union, exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Alter, exp.Drop),
         ):
             op_name = getattr(root, "key", type(root).__name__).upper()
             return self._blocked(
@@ -149,6 +146,9 @@ class SQLSafetyService:
                 f"Writes targeting system schema '{target_table.db}' are not allowed.",
                 operation=operation,
             )
+
+        if isinstance(root, exp.Drop):
+            return self._score_drop(root)
 
         if isinstance(root, exp.Create):
             return self._score_create(root)
@@ -221,6 +221,7 @@ class SQLSafetyService:
     ) -> dict[str, Any] | None:
         has_auth_users = self._schema_has_internal_auth_users(schema)
         is_write = not isinstance(root, (exp.Select, exp.Union))
+        is_destructive_ddl = isinstance(root, (exp.Drop,))
         for table in root.find_all(exp.Table):
             table_name = (table.name or "").lower()
             table_schema = (table.db or "").lower()
@@ -229,6 +230,13 @@ class SQLSafetyService:
             if table_name in self.STRICT_INTERNAL_TABLES:
                 return self._blocked(
                     f"Access to internal BaseWise table '{table_name}' is blocked from workspace queries.",
+                    operation=operation,
+                )
+            # Destructive DDL (DROP) is never allowed against shared internal tables,
+            # regardless of whether auth columns are present.
+            if is_destructive_ddl and table_name in self.SHARED_INTERNAL_TABLES:
+                return self._blocked(
+                    f"Destructive DDL against internal BaseWise table '{table_name}' is blocked.",
                     operation=operation,
                 )
             if table_name in self.SHARED_INTERNAL_TABLES and (has_auth_users and (is_write or table_name == "users")):
@@ -278,6 +286,21 @@ class SQLSafetyService:
             "risk_reasons": [
                 "ALTER TABLE modifies live table schema and may affect existing data or indexes",
                 "Requires dry-run validation and explicit confirmation before commit",
+            ],
+        }
+
+    def _score_drop(self, root: exp.Drop) -> dict[str, Any]:
+        target = self._get_target_table(root)
+        target_name = (target.name or "unknown table") if target else "unknown table"
+        return {
+            "safe": True,
+            "message": "DROP TABLE requires explicit human-in-the-loop confirmation and is never auto-executed.",
+            "operation": "DROP",
+            "risk_score": 95,
+            "risk_level": "high",
+            "risk_reasons": [
+                f"DROP TABLE {target_name} permanently removes the table and all of its data",
+                "Requires explicit human-in-the-loop confirmation before commit; never auto-executed",
             ],
         }
 

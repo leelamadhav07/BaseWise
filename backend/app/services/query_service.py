@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Any, Optional
 
+import difflib
+
 from app.core.app_state_db import get_app_database_url
 from app.dependencies.database import get_database, resolve_user_database
 from app.services.chart_selector import ChartSelector
@@ -21,14 +23,17 @@ from app.services.intent_router import (
     OFF_TOPIC as OFF_TOPIC_ROUTE,
     IntentRouter,
 )
-from app.services.schema_selector import SchemaSelector, _is_internal_app_table
+from app.services.schema_selector import (
+    SchemaSelector,
+    _collect_schema_names,
+    _is_internal_app_table,
+    correct_identifiers,
+)
 from app.services.schema_service import SchemaService
 from app.services.llm_service import (
     DEFAULT_MAX_PREVIEW_ROWS,
-    DDL_ERROR_MESSAGE,
     LLMService,
     OFF_TOPIC_ERROR_MESSAGE,
-    _is_ddl_intent,
     _is_placeholder_query,
 )
 from app.services.sql_safety_service import SQLSafetyService
@@ -48,7 +53,7 @@ DEFAULT_MAX_AUTO_ROWS = 50
 DEFAULT_CONFIRMATION_TTL_SECONDS = 300
 DEFAULT_MAX_SQL_RETRIES = 2
 DML_OPERATIONS = {"INSERT", "UPDATE", "DELETE"}
-DDL_OPERATIONS = {"CREATE", "ALTER"}
+DDL_OPERATIONS = {"CREATE", "ALTER", "DROP"}
 MUTATION_OPERATIONS = DML_OPERATIONS | DDL_OPERATIONS
 
 _DB_URL_RE = re.compile(r"postgres(?:ql)?://[^\s\"']+", re.IGNORECASE)
@@ -141,9 +146,6 @@ class QueryService:
 
         # Gate DDL/natural-language schema-altering requests at the service layer,
         # before any LLM call, so mocked LLMs cannot bypass the safety policy.
-        if _is_ddl_intent(question):
-            raise ValueError(DDL_ERROR_MESSAGE)
-
         if route == OFF_TOPIC_ROUTE:
             return self._handle_off_topic(question)
 
@@ -154,13 +156,18 @@ class QueryService:
         )
         full_schema = schema_service.get_schema()
 
+        # Auto-correct misspelled table/column mentions against the live schema.
+        _correction = correct_identifiers(question, full_schema)
+        corrected_question = _correction["corrected_question"]
+        corrections = _correction["corrections"]
+
         if route == CONVERSATIONAL_ROUTE:
             return self._handle_conversational(question, full_schema, route)
 
         conversation_context = self._get_user_context(user_id=user_id, use_context=use_context)
         selection = self._select_schema(
             full_schema,
-            question,
+            corrected_question,
             conversation_context,
             schema_service,
         )
@@ -169,12 +176,13 @@ class QueryService:
 
         try:
             current_sql, pipeline_meta = self._generate_initial_sql(
-                question=question,
+                question=corrected_question,
                 schema=schema,
                 full_schema=full_schema,
                 conversation_context=conversation_context,
                 route=route,
                 selected_tables=selected_tables,
+                corrections=corrections,
             )
         except ValueError as exc:
             if str(exc) == OFF_TOPIC_ERROR_MESSAGE:
@@ -394,6 +402,10 @@ class QueryService:
                 chart_spec=self._select_chart(clean_result, is_mutation=is_mutation),
                 execution_succeeded=True,
             )
+            if is_ddl:
+                invalidator = getattr(SchemaService, "invalidate_cache", None)
+                if invalidator is not None:
+                    invalidator(database=database, user_id=user_id)
             self._record_history_safe(response, status="executed", user_id=user_id)
             return response
 
@@ -591,6 +603,7 @@ class QueryService:
         conversation_context: Optional[list[dict[str, str]]],
         route: str,
         selected_tables: list[str],
+        corrections: Optional[list[dict[str, str]]] = None,
     ) -> tuple[str, dict[str, Any]]:
         pipeline_meta: dict[str, Any] = {
             "route": route,
@@ -599,18 +612,24 @@ class QueryService:
             "p2": None,
             "review_skipped": True,
             "veto_reasons": [],
+            "identifier_corrections": list(corrections or []),
         }
 
-        candidate = self._try_generate_candidate(question, schema, conversation_context)
+        candidate = self._try_generate_candidate(
+            question, schema, conversation_context, corrections=corrections
+        )
         if candidate is None:
             if conversation_context:
                 sql = self.llm_service.generate_sql(
                     question=question,
                     schema=schema,
                     conversation_context=conversation_context,
+                    corrections=corrections,
                 )
             else:
-                sql = self.llm_service.generate_sql(question=question, schema=schema)
+                sql = self.llm_service.generate_sql(
+                    question=question, schema=schema, corrections=corrections
+                )
             return sql, pipeline_meta
 
         sql = candidate["sql"]
@@ -619,6 +638,19 @@ class QueryService:
 
         static_result = static_validate(sql, full_schema)
         pipeline_meta["veto_reasons"] = list(static_result.get("veto_reasons") or [])
+
+        # Targeted auto-repair: if the validator flags an unknown table/column,
+        # substitute the closest valid schema name and re-validate once.
+        if static_result.get("veto_reasons"):
+            repaired = self._repair_unknown_identifiers(sql, static_result, full_schema)
+            if repaired is not None and repaired != sql:
+                revalidated = static_validate(repaired, full_schema)
+                if revalidated.get("ok"):
+                    sql = repaired
+                    static_result = revalidated
+                    pipeline_meta["veto_reasons"] = list(
+                        revalidated.get("veto_reasons") or []
+                    )
 
         if not candidate.get("structured", False):
             pipeline_meta["veto_reasons"].append(
@@ -642,19 +674,26 @@ class QueryService:
         question: str,
         schema: Any,
         conversation_context: Optional[list[dict[str, str]]],
+        corrections: Optional[list[dict[str, str]]] = None,
     ) -> Optional[dict[str, Any]]:
         method = getattr(self.llm_service, "generate_sql_candidate", None)
         if not callable(method):
             return None
         try:
+            accepts_corrections = "corrections" in inspect.signature(method).parameters
+        except (TypeError, ValueError):
+            accepts_corrections = False
+        try:
+            extra = {"corrections": corrections} if (accepts_corrections and corrections) else {}
             if conversation_context:
                 result = method(
                     question=question,
                     schema=schema,
                     conversation_context=conversation_context,
+                    **extra,
                 )
             else:
-                result = method(question=question, schema=schema)
+                result = method(question=question, schema=schema, **extra)
         except ValueError:
             raise
         except Exception as exc:
@@ -679,6 +718,41 @@ class QueryService:
             "confidence_p1": max(0.0, min(1.0, p1)),
             "structured": bool(result.get("structured", True)),
         }
+
+    def _repair_unknown_identifiers(
+        self,
+        sql: str,
+        static_result: dict[str, Any],
+        full_schema: Any,
+    ) -> Optional[str]:
+        """Substitute the closest valid schema name for each vetoed unknown table/column.
+
+        Returns the repaired SQL, or None when no confident substitution exists.
+        """
+        tables, columns = _collect_schema_names(full_schema)
+        all_names = {**tables, **columns}
+        candidate_names = list(all_names.keys())
+
+        repaired = sql
+        changed = False
+        for reason in static_result.get("veto_reasons") or []:
+            match = re.search(r"'(?P<name>[A-Za-z_][A-Za-z0-9_]*)'", reason)
+            if not match:
+                continue
+            name = match.group("name").lower()
+            if name in all_names:
+                continue
+            close = difflib.get_close_matches(name, candidate_names, n=1, cutoff=0.72)
+            if not close:
+                continue
+            replacement = close[0]
+            pattern = rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])"
+            new_sql = re.sub(pattern, replacement, repaired)
+            if new_sql != repaired:
+                repaired = new_sql
+                changed = True
+
+        return repaired if changed else None
 
     def _try_critique(
         self,
@@ -934,6 +1008,10 @@ class QueryService:
             chart_spec=self._select_chart(clean_result, is_mutation=is_mutation),
             execution_succeeded=True,
         )
+        if is_mutation and operation in DDL_OPERATIONS:
+            invalidator = getattr(SchemaService, "invalidate_cache", None)
+            if invalidator is not None:
+                invalidator(database=database, user_id=user_id)
         self._record_history_safe(response, status="confirmed", user_id=user_id)
         return response
 
@@ -1115,6 +1193,7 @@ class QueryService:
         if pipeline_meta:
             response["route"] = pipeline_meta.get("route")
             response["selected_tables"] = pipeline_meta.get("selected_tables")
+            response["identifier_corrections"] = pipeline_meta.get("identifier_corrections") or []
 
             p1 = pipeline_meta.get("p1")
             if p1 is not None:

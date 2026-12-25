@@ -461,10 +461,8 @@ class LLMService:
         question: str,
         schema: dict,
         conversation_context: Optional[list[dict[str, str]]] = None,
+        corrections: Optional[list[dict[str, str]]] = None,
     ) -> str:
-        if _is_ddl_intent(question):
-            raise ValueError(DDL_ERROR_MESSAGE)
-
         if _is_conversational_filler(question):
             raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
 
@@ -480,6 +478,15 @@ class LLMService:
                 lines.append(f"- SQL: {turn_sql}")
             context_block = "\n" + "\n".join(lines) + "\n"
 
+        correction_block = ""
+        if corrections:
+            pairs = ", ".join(
+                f"`{c['original']}` → `{c['corrected']}`" for c in corrections
+            )
+            correction_block = (
+                f"\nIDENTIFIER INTERPRETATION (use the corrected names exactly): {pairs}\n"
+            )
+
         prompt = f"""
 You are the SQL generation engine for Basewise.
 
@@ -488,8 +495,7 @@ into a valid PostgreSQL SQL statement.
 
 DATABASE SCHEMA:
 {schema}
-{context_block}
-USER QUESTION:
+{context_block}{correction_block}USER QUESTION:
 {question}
 
 RULES:
@@ -499,22 +505,24 @@ RULES:
 4. Generate PostgreSQL-compatible SQL for SELECT, CTE (WITH), window functions, INSERT, UPDATE, DELETE, CREATE TABLE, or ALTER TABLE requests. CREATE INDEX requests are also allowed.
 5. Generate only one SQL statement.
 6. Do not execute the query.
-7. Never use destructive DDL or privilege statements (DROP, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+7. You MAY generate DROP TABLE against a user-requested table; it is allowed but always staged for human-in-the-loop confirmation and NEVER auto-executed. Never DROP or TRUNCATE internal BaseWise tables (users, refresh_tokens, query_history). Never use GRANT, REVOKE, COPY, EXECUTE, or MERGE.
 8. CREATE TABLE, ALTER TABLE, and CREATE INDEX statements are allowed and will be gated behind human-in-the-loop dry-run confirmation.
 9. For INSERT, UPDATE, and DELETE, include RETURNING * where appropriate so affected records can be verified.
 10. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE statements (never omit WHERE or use WHERE 1=1 / WHERE TRUE).
-11. If the user's request is a greeting, conversational filler, or truly unrelated to databases, SQL, schema, or data, DO NOT fabricate a SQL query or a SELECT ... LIMIT 0 dummy query. Return ONLY the exact token: OFF_TOPIC
-12. Do not return OFF_TOPIC for schema design, CREATE TABLE, ALTER TABLE, CREATE INDEX, INSERT, UPDATE, or DELETE requests.
-13. Return ONLY the SQL query (or OFF_TOPIC).
-14. Do not include markdown code fences.
-15. Do not include explanations.
+11. Always preserve the exact table name the user asked for; correct only obvious typos when clearly intended. Never invent unrelated table names like 'sample_table' or random columns like 'pname'.
+12. If the user asks to CREATE TABLE without specifying any columns, do NOT generate a guessed CREATE TABLE. Return a short clarification asking for the columns (or a suggested schema in text) without executing anything.
+13. If the user's request is a greeting, conversational filler, or truly unrelated to databases, SQL, schema, or data, DO NOT fabricate a SQL query or a SELECT ... LIMIT 0 dummy query. Return ONLY the exact token: OFF_TOPIC
+14. Do not return OFF_TOPIC for schema design, CREATE TABLE, ALTER TABLE, CREATE INDEX, INSERT, UPDATE, or DELETE requests.
+15. Return ONLY the SQL query (or OFF_TOPIC).
+16. Do not include markdown code fences.
+17. Do not include explanations.
 
 Return the SQL query now.
 """
         content, _, _ = self._call_with_fallback(
             system_prompt=(
                 "You generate safe, valid PostgreSQL SQL for read queries, guarded DML, "
-                "and HITL-confirmed DDL (CREATE TABLE, ALTER TABLE, CREATE INDEX), including "
+                "and HITL-confirmed DDL (CREATE TABLE, ALTER TABLE, CREATE INDEX, DROP TABLE), including "
                 "explicitly requested new tables and columns."
             ),
             user_prompt=prompt,
@@ -554,12 +562,13 @@ DATABASE ERROR:
 {db_error}
 
 RULES:
-1. For existing tables and columns, use accurate identifiers from the provided schema. For CREATE TABLE, ALTER TABLE, CREATE INDEX, and DML requests, new table or column names explicitly requested by the user are allowed even if not present in the current schema.
+1. For existing tables and columns, use accurate identifiers from the provided schema. For CREATE TABLE, ALTER TABLE, CREATE INDEX, DROP TABLE, and DML requests, new table or column names explicitly requested by the user are allowed even if not present in the current schema.
 2. Fix PostgreSQL syntax, column names, table names, joins, or type mismatches shown in the error.
-3. Generate only one PostgreSQL SQL statement (SELECT, INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, or CREATE INDEX).
-4. Never use destructive DDL or privilege statements (DROP, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+3. Generate only one PostgreSQL SQL statement (SELECT, INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, CREATE INDEX, or DROP TABLE).
+4. Never DROP or TRUNCATE internal BaseWise tables (users, refresh_tokens, query_history). Never use GRANT, REVOKE, COPY, EXECUTE, or MERGE. DROP TABLE against a user table is allowed but HITL-gated.
 5. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE statements.
-6. Return ONLY the repaired SQL query with no markdown code fences or explanations.
+6. Always preserve the exact table name the user asked for; never invent unrelated table names like 'sample_table' or random columns like 'pname'.
+7. Return ONLY the repaired SQL query with no markdown code fences or explanations.
 """
         content, _, _ = self._call_with_fallback(
             system_prompt="You repair broken PostgreSQL SQL queries and HITL-gated DDL/DML accurately using schema metadata, including explicitly requested new tables and columns.",
@@ -578,15 +587,22 @@ RULES:
         schema: Any,
         conversation_context: Optional[list[dict[str, str]]] = None,
         dialect: str = "postgres",
+        corrections: Optional[list[dict[str, str]]] = None,
     ) -> dict:
         """Pass 1: generate SQL with an explanation and self-reported confidence."""
-        if _is_ddl_intent(question):
-            raise ValueError(DDL_ERROR_MESSAGE)
-
         if _is_conversational_filler(question):
             raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
 
         context_block = _format_context_block(conversation_context)
+
+        correction_block = ""
+        if corrections:
+            pairs = ", ".join(
+                f"`{c['original']}` → `{c['corrected']}`" for c in corrections
+            )
+            correction_block = (
+                f"\nIDENTIFIER INTERPRETATION (use the corrected names exactly): {pairs}\n"
+            )
 
         prompt = f"""
 You are the SQL generation engine for Basewise.
@@ -595,21 +611,22 @@ Convert the user's natural-language request into a single {dialect} SQL statemen
 
 DATABASE SCHEMA:
 {schema}
-{context_block}
-USER QUESTION:
+{context_block}{correction_block}USER QUESTION:
 {question}
 
 RULES:
 1. For SELECT, INSERT, UPDATE, or DELETE against existing tables, use only tables and columns present in the provided schema so existing identifiers are accurate.
 2. You ARE explicitly allowed and expected to generate safe PostgreSQL DDL (CREATE TABLE, ALTER TABLE, CREATE INDEX) and DML (INSERT, UPDATE, DELETE), even for brand-new table names or columns that are not yet in the provided schema when the user asks for them.
 3. Never return "sql": null merely because a requested new table or column is absent from the schema or because the request changes schema structure. Generate the requested DDL/DML statement.
-4. Generate one PostgreSQL-compatible statement for SELECT, CTE (WITH), INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, or CREATE INDEX requests.
+4. Generate one PostgreSQL-compatible statement for SELECT, CTE (WITH), INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, CREATE INDEX, or DROP TABLE requests. CREATE INDEX requests are also allowed.
 5. Do not execute the query.
-6. Never use destructive DDL or privilege statements (DROP, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
+6. You MAY generate DROP TABLE against a user-requested table; it is allowed but always staged for human-in-the-loop confirmation and NEVER auto-executed. Never DROP or TRUNCATE internal BaseWise tables (users, refresh_tokens, query_history). Never use GRANT, REVOKE, COPY, EXECUTE, or MERGE.
 7. CREATE TABLE, ALTER TABLE, and CREATE INDEX are allowed and will be gated behind human-in-the-loop dry-run confirmation.
 8. For INSERT, UPDATE, and DELETE include RETURNING * where appropriate.
 9. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE.
-10. Only if the request is conversational, a greeting, or truly unrelated to databases, SQL, schema, or data, set "sql" to null and explain why in "explanation". Never fabricate a query or return a no-op placeholder statement.
+10. Always preserve the exact table name the user asked for; correct only obvious typos when clearly intended. Never invent unrelated table names like 'sample_table' or random columns like 'pname'.
+11. If the user asks to CREATE TABLE without specifying any columns, do NOT generate a guessed CREATE TABLE. Return a short clarification asking for the columns (or a suggested schema in text) without executing anything.
+12. Only if the request is conversational, a greeting, or truly unrelated to databases, SQL, schema, or data, set "sql" to null and explain why in "explanation". Never fabricate a query or return a no-op placeholder statement.
 
 Return ONLY a JSON object with exactly these keys:
 {{"sql": "<one SQL statement>", "explanation": "<short reason why this SQL answers the question>", "confidence_p1": <number between 0.0 and 1.0>}}
@@ -617,8 +634,8 @@ Return ONLY a JSON object with exactly these keys:
         content, _, _ = self._call_with_fallback(
             system_prompt=(
                 "You generate safe, valid PostgreSQL SQL for read queries, guarded DML, and "
-                "HITL-confirmed DDL including explicitly requested new tables and columns, and "
-                "report calibrated confidence as strict JSON."
+                "HITL-confirmed DDL (CREATE TABLE, ALTER TABLE, CREATE INDEX, DROP TABLE) including "
+                "explicitly requested new tables and columns, and report calibrated confidence as strict JSON."
             ),
             user_prompt=prompt,
         )
@@ -706,7 +723,7 @@ RULES:
 2. Never refuse because the requested tables are absent from the current schema.
 3. Do not execute anything. If you include DDL, present it only as an optional proposed copyable snippet in a fenced ```sql block; never claim it was executed.
 4. Make the guidance specific to the user's domain, scale, consistency, and security needs.
-5. Use headings, bullet lists, and inline code so the answer renders cleanly in Markdown.
+5. Use headings, bullet lists, and inline code so the answer renders cleanly in Markdown. If you include a table, use well-formed GFM pipe tables (`| Col | Col |`) with a separator row (`|---|---|`) and a newline between every row — never cram a table onto a single line.
 6. Return only the advisory answer in Markdown.
 """
         answer, _, _ = self._call_with_fallback(

@@ -17,7 +17,7 @@ from app.services.llm_service import (
     _parse_sql_candidate,
 )
 from app.services.query_service import QueryService
-from app.services.schema_selector import SchemaSelector
+from app.services.schema_selector import SchemaSelector, correct_identifiers, _collect_schema_names
 from app.services.sql_execution_service import SQLExecutionError
 from app.services.sql_safety_service import SQLSafetyService
 from app.services.sql_validation import static_validate
@@ -573,4 +573,177 @@ def test_static_validation_still_flags_unknown_table_on_reads():
     )
     assert result["ok"] is False
     assert any("missing_table" in reason for reason in result["veto_reasons"])
+
+
+# ---------------------------------------------------------------------------
+# Bug 3: fuzzy table/column auto-correction
+# ---------------------------------------------------------------------------
+
+
+def test_correct_identifiers_fixes_misspelled_table_and_column():
+    schema = {
+        "tables": {
+            "orders": {
+                "columns": [
+                    {"name": "id"},
+                    {"name": "employee_name"},
+                    {"name": "total_amount"},
+                ],
+                "primary_keys": ["id"],
+                "foreign_keys": [],
+            },
+            "employees": {
+                "columns": [{"name": "id"}, {"name": "employee_name"}, {"name": "salary"}],
+                "primary_keys": ["id"],
+                "foreign_keys": [],
+            },
+        }
+    }
+    result = correct_identifiers(
+        "SELECT * FROM ordrs WHERE employe_name = 'x'", schema
+    )
+    assert result["corrected_question"] == "SELECT * FROM orders WHERE employee_name = 'x'"
+    corrections = {(c["original"], c["corrected"], c["type"]) for c in result["corrections"]}
+    assert ("ordrs", "orders", "table") in corrections
+    assert ("employe_name", "employee_name", "column") in corrections
+
+
+def test_correct_identifiers_leaves_unknown_without_close_match():
+    schema = {"tables": {"orders": {"columns": [{"name": "id"}]}}}
+    result = correct_identifiers("SELECT * FROM xyzzy", schema)
+    assert result["corrected_question"] == "SELECT * FROM xyzzy"
+    assert result["corrections"] == []
+
+
+def test_correct_identifiers_excludes_internal_tables():
+    schema = {
+        "tables": {
+            "orders": {"columns": [{"name": "id"}]},
+            "query_history": {"columns": [{"name": "id"}, {"name": "question"}]},
+        }
+    }
+    result = correct_identifiers("SELECT * FROM querry_histrry", schema)
+    # query_history is internal; should not be a correction candidate.
+    assert result["corrections"] == []
+
+
+def test_repair_unknown_identifiers_substitutes_closest_column():
+    service = QueryService(
+        llm_service=MagicMock(),
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=MagicMock(),
+    )
+    static_result = {
+        "veto_reasons": [
+            "Unknown column 'employe_name' is not in the connected schema."
+        ]
+    }
+    schema = {
+        "tables": {
+            "employees": {
+                "columns": [{"name": "id"}, {"name": "employee_name"}, {"name": "salary"}],
+                "primary_keys": ["id"],
+                "foreign_keys": [],
+            }
+        }
+    }
+    repaired = service._repair_unknown_identifiers(
+        "SELECT employe_name FROM employees", static_result, schema
+    )
+    assert repaired == "SELECT employee_name FROM employees"
+
+
+# ---------------------------------------------------------------------------
+# Bug 2: schema cache invalidation after DDL
+# ---------------------------------------------------------------------------
+
+
+def test_ddl_execution_invalidates_schema_cache(monkeypatch):
+    fake_db = object()
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {
+        "tables": {"orders": {"columns": [{"name": "id"}]}}
+    }
+    mock_schema_service_class = MagicMock()
+    mock_schema_service_class.return_value = fake_schema_service
+    mock_schema_service_class.invalidate_cache = MagicMock()
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", mock_schema_service_class)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql_candidate.return_value = {
+        "sql": "CREATE TABLE company_details (id INT PRIMARY KEY, name TEXT);",
+        "explanation": "Creates the requested brand-new table.",
+        "confidence_p1": 0.95,
+        "structured": True,
+    }
+    mock_llm.critique_sql.return_value = {
+        "sql": "CREATE TABLE company_details (id INT PRIMARY KEY, name TEXT);",
+        "confidence_p2": 0.9,
+        "issues": [],
+        "revised": False,
+    }
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "execution_time_ms": 1.0,
+        "rows_affected": 0,
+        "committed": False,
+    }
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    staged = service.process_question("Create table company details")
+    assert staged["status"] == "pending_confirmation"
+    token = staged["confirmation_token"]
+
+    confirmed = service.confirm_query(token)
+    assert confirmed["requires_confirmation"] is False
+
+    mock_schema_service_class.invalidate_cache.assert_called()
+
+
+# ---------------------------------------------------------------------------
+# Bug 1: architecture_advisory preserves newlines / GFM tables
+# ---------------------------------------------------------------------------
+
+
+def test_architecture_advisory_preserves_newlines_and_gfm_tables(monkeypatch):
+    captured = {}
+
+    def fake_call(system_prompt, user_prompt):
+        captured["system"] = system_prompt
+        captured["user"] = user_prompt
+        return (
+            "### Core Tables\n"
+            "| Table | Key Columns |\n"
+            "|---|---|\n"
+            "| orders | id, total |\n",
+            "groq",
+            "test-model",
+        )
+
+    llm = LLMService(groq_api_key="test-key", gemini_api_key="")
+    monkeypatch.setattr(llm, "_call_with_fallback", fake_call)
+    advisory = llm.generate_architecture_advisory(
+        "Suggest a production database design", {"tables": {"orders": {"columns": [{"name": "id"}]}}}
+    )
+    assert advisory == (
+        "### Core Tables\n"
+        "| Table | Key Columns |\n"
+        "|---|---|\n"
+        "| orders | id, total |"
+    )
+    assert "\n" in advisory
+    # The backend prompt instructs GFM pipe tables with newlines between rows.
+    user_prompt = captured["user"]
+    assert "pipe tables" in user_prompt.lower()
+    assert "newline" in user_prompt.lower()
+    assert "|---|---|" in user_prompt.lower()
 

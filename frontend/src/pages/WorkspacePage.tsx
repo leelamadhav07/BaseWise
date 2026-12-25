@@ -88,7 +88,11 @@ function renderAnswerSummary(answer: string): ReactElement {
     flushList();
   };
 
-  for (const rawLine of lines) {
+  const TABLE_ROW_RE = /^\s*\|.*\|\s*$/;
+  const TABLE_SEP_RE = /^\s*\|[\s\-:|]+\|\s*$/;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
     const line = rawLine.trimEnd();
     const trimmed = line.trim();
     const fenceMatch = trimmed.match(/^```[\w-]*\s*$/);
@@ -115,6 +119,24 @@ function renderAnswerSummary(answer: string): ReactElement {
 
     if (inCodeBlock) {
       codeLines.push(rawLine);
+      continue;
+    }
+
+    // GFM pipe table: header row followed by a separator row (|---|).
+    if (
+      TABLE_ROW_RE.test(trimmed) &&
+      i + 1 < lines.length &&
+      TABLE_SEP_RE.test(lines[i + 1].trim())
+    ) {
+      flushBlocks();
+      const tableLines: string[] = [];
+      let j = i;
+      while (j < lines.length && TABLE_ROW_RE.test(lines[j].trim())) {
+        tableLines.push(lines[j].trim());
+        j += 1;
+      }
+      i = j - 1;
+      nodes.push(renderTable(tableLines, i));
       continue;
     }
 
@@ -235,6 +257,56 @@ function renderInlineMarkdown(text: string): (string | ReactElement)[] {
   return nodes;
 }
 
+/**
+ * Render a GFM pipe table as a bordered, scrollable HTML table.
+ * Preserves cell alignment and inline Markdown (code / bold).
+ */
+function renderTable(tableLines: string[], keyIndex: number): ReactElement {
+  const rows = tableLines.map((line) => {
+    const cleaned = line.replace(/^\s*\|/, "").replace(/\|\s*$/, "");
+    return cleaned.split("|").map((cell) => cell.trim());
+  });
+
+  const header = rows[0] || [];
+  const dataRows = rows.slice(2); // skip the separator row (index 1)
+
+  return (
+    <div
+      key={keyIndex}
+      className="overflow-x-auto mt-2 mb-3 border border-[#E5E5E5] rounded-lg"
+    >
+      <table className="border-collapse text-[#151515] text-[12px] leading-relaxed w-full min-w-[260px]">
+        <thead>
+          <tr className="border-b border-[#E5E5E5] bg-[#F8F9FA]">
+            {header.map((cell, idx) => (
+              <th
+                key={idx}
+                className="border border-[#E5E5E5] px-2 py-1 text-left font-semibold text-[11px] text-[#666666]"
+              >
+                {renderInlineMarkdown(cell)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {dataRows.map((row, ridx) => (
+            <tr key={ridx} className="border-b border-[#E5E5E5] bg-white">
+              {row.map((cell, cidx) => (
+                <td
+                  key={cidx}
+                  className="border border-[#E5E5E5] px-2 py-1 text-[12px] text-[#151515]"
+                >
+                  {renderInlineMarkdown(cell)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function isAnswerOnlyResponse(response: QueryResponse): boolean {
   return (
     response.status === "advisory" ||
@@ -263,8 +335,17 @@ function isInternalAppTable(
   return false;
 }
 
+function isExecutedDdl(response: QueryResponse): boolean {
+  const sql = response.sql ?? "";
+  return (
+    Boolean(response.result) &&
+    response.requires_confirmation === false &&
+    /^(?:CREATE|ALTER|DROP|RENAME)\b/i.test(sql.trim())
+  );
+}
+
 export function WorkspacePage() {
-  const { pendingInsert, clearPendingInsert, openConnectModal } =
+  const { pendingInsert, clearPendingInsert, openConnectModal, refreshWorkspaceSchema } =
     useOutletContext<WorkbenchOutletContext>();
   const {
     isConnected,
@@ -394,6 +475,9 @@ export function WorkspacePage() {
         });
         setResponse(res);
         setResultsView(res.chart_spec ? "chart" : "table");
+        if (isExecutedDdl(res)) {
+          void refreshWorkspaceSchema?.();
+        }
       } catch (err) {
         setResponse(null);
         if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
@@ -433,6 +517,9 @@ export function WorkspacePage() {
       });
       setResponse(confirmed);
       setResultsView(confirmed.chart_spec ? "chart" : "table");
+      if (isExecutedDdl(confirmed)) {
+        void refreshWorkspaceSchema?.();
+      }
     } catch (err) {
       setResponse(null);
       if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
@@ -679,6 +766,21 @@ export function WorkspacePage() {
                     <p className="mt-3 text-[13px] text-[#666666]">
                       Summary unavailable. See the SQL and results below.
                     </p>
+                  )}
+                  {response.identifier_corrections && response.identifier_corrections.length > 0 && (
+                    <div className="mt-3 pt-2 border-t border-[#E5E5E5]">
+                      <p className="text-[11px] text-[#666666] leading-relaxed">
+                        <span className="font-semibold text-[#111111]">Auto-corrected:</span>{" "}
+                        {response.identifier_corrections.map(
+                          (c: { original: string; corrected: string; type: string }, idx: number) => (
+                          <span key={idx} className="text-[#111111]">
+                            {idx > 0 && "; "}
+                            `{c.original}` → `{c.corrected}`
+                          </span>
+                        ))}
+                        .
+                      </p>
+                    </div>
                   )}
                 </div>
               )}

@@ -124,22 +124,41 @@ def test_query_service_routes_create_and_alter_table_through_hitl(monkeypatch):
     assert "CREATE" in confirmed["message"]
 
 
-def test_query_service_still_blocks_drop_and_truncate(monkeypatch):
+def test_query_service_stages_drop_user_table_through_hitl(monkeypatch):
+    """DROP TABLE against a user table is allowed, staged for HITL, and never auto-executed."""
     fake_db = object()
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {
+        "tables": {
+            "orders": {"columns": [{"name": "id", "type": "integer"}]}
+        }
+    }
     monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema_service)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "DROP TABLE orders;"
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [], "rows": [], "row_count": 0, "rows_affected": 0,
+        "committed": False, "limit_exceeded": False,
+    }
 
     service = QueryService(
-        llm_service=MagicMock(),
+        llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
-        sql_execution_service=MagicMock(),
+        sql_execution_service=mock_exec,
     )
-
-    with pytest.raises(ValueError, match="DROP|TRUNCATE") as exc_info:
-        service.process_question("drop table orders")
-    assert str(exc_info.value) == DDL_ERROR_MESSAGE
-
-    with pytest.raises(ValueError, match="DROP|TRUNCATE"):
-        service.process_question("truncate table orders")
+    staged = service.process_question("drop table orders", user_id=1)
+    assert staged["safe"] is True
+    assert staged["risk_level"] == "high"
+    assert staged["requires_confirmation"] is True
+    assert staged["status"] == "pending_confirmation"
+    assert "DROP TABLE orders" in staged["sql"]
+    assert staged["result"] is None
+    mock_exec.execute.assert_called_once_with(
+        fake_db, "DROP TABLE orders;", is_mutation=True, dry_run=True
+    )
 
 
 # ---------------------------------------------------------------------------

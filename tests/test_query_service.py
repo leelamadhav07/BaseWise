@@ -98,7 +98,7 @@ def test_process_question_zero_rows_skips_llm_generate_answer(monkeypatch):
 def test_process_question_unsafe_sql_short_circuits_execution(monkeypatch):
     _patch_dependencies(monkeypatch)
     mock_llm = MagicMock()
-    mock_llm.generate_sql.return_value = "DROP TABLE books;"
+    mock_llm.generate_sql.return_value = "DROP TABLE users;"
     mock_exec = MagicMock()
 
     service = QueryService(
@@ -113,7 +113,9 @@ def test_process_question_unsafe_sql_short_circuits_execution(monkeypatch):
     mock_exec.execute.assert_not_called()
     mock_llm.generate_answer.assert_not_called()
     assert response["safe"] is False
-    assert response["sql"] == "DROP TABLE books;"
+    assert response["risk_score"] == 100
+    assert response["risk_level"] == "blocked"
+    assert response["sql"] == "DROP TABLE users;"
     assert response["result"] is None
     assert response["answer"] is None
     assert response["message"]
@@ -449,7 +451,7 @@ def test_self_correction_blocks_unsafe_and_gates_high_risk_repaired_sql(monkeypa
     # Case 1: Repaired SQL is unsafe DDL -> blocked and NEVER executed
     mock_llm_unsafe = MagicMock()
     mock_llm_unsafe.generate_sql.return_value = "SELECT bad_col FROM books"
-    mock_llm_unsafe.fix_sql.return_value = "DROP TABLE books;"
+    mock_llm_unsafe.fix_sql.return_value = "DROP TABLE users;"
     mock_exec_unsafe = MagicMock()
     mock_exec_unsafe.execute.side_effect = SQLExecutionError("column bad_col does not exist")
 
@@ -503,6 +505,170 @@ def test_self_correction_blocks_unsafe_and_gates_high_risk_repaired_sql(monkeypa
         is_mutation=True,
         dry_run=True,
     )
+
+
+def test_delete_user_table_stages_pending_confirmation_never_auto_executes(monkeypatch):
+    fake_db, _ = _patch_dependencies(
+        monkeypatch,
+        schema={
+            "tables": {
+                "company_details": {"columns": [{"name": "id", "type": "integer"}]},
+            }
+        },
+    )
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "DROP TABLE company_details;"
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "execution_time_ms": 1.0,
+        "rows_affected": 0,
+        "committed": False,
+        "limit_exceeded": False,
+    }
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        max_sql_retries=0,
+    )
+
+    response = service.process_question(
+        "delete company_details table permanently", user_id=1
+    )
+
+    assert response["safe"] is True
+    assert response["risk_level"] == "high"
+    assert response["requires_confirmation"] is True
+    assert response["status"] == "pending_confirmation"
+    assert "DROP TABLE company_details" in response["sql"]
+    assert response["result"] is None
+    # Staged for confirmation, never auto-executed: only a dry-run is issued.
+    mock_exec.execute.assert_called_once_with(
+        fake_db,
+        "DROP TABLE company_details;",
+        is_mutation=True,
+        dry_run=True,
+    )
+
+
+def test_drop_internal_users_table_hard_blocked(monkeypatch):
+    _patch_dependencies(monkeypatch)
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = "DROP TABLE users;"
+    mock_exec = MagicMock()
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        max_sql_retries=0,
+    )
+
+    response = service.process_question("drop users table", user_id=1)
+
+    assert response["safe"] is False
+    assert response["risk_score"] == 100
+    assert response["risk_level"] == "blocked"
+    assert response["sql"] == "DROP TABLE users;"
+    assert response["result"] is None
+    mock_exec.execute.assert_not_called()
+
+
+def test_create_table_never_uses_sample_table_and_never_auto_executes(monkeypatch):
+    fake_db, _ = _patch_dependencies(monkeypatch)
+    create_sql = "CREATE TABLE employee (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
+    mock_llm = MagicMock()
+    mock_llm.generate_sql.return_value = create_sql
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "execution_time_ms": 1.0,
+        "rows_affected": 0,
+        "committed": False,
+        "limit_exceeded": False,
+    }
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+        max_sql_retries=0,
+    )
+
+    response = service.process_question("create a table named emplyee table", user_id=1)
+
+    assert response["safe"] is True
+    assert response["requires_confirmation"] is True
+    assert response["status"] == "pending_confirmation"
+    assert "sample_table" not in response["sql"]
+    assert "employee" in response["sql"]
+    assert response["result"] is None
+    mock_exec.execute.assert_called_once_with(
+        fake_db,
+        create_sql,
+        is_mutation=True,
+        dry_run=True,
+    )
+
+
+def test_schema_cache_cleared_after_drop_ddl_succeeds(monkeypatch):
+    fake_db = object()
+    fake_schema_service = MagicMock()
+    fake_schema_service.get_schema.return_value = {
+        "tables": {"company_details": {"columns": [{"name": "id"}]}}
+    }
+    mock_schema_service_class = MagicMock()
+    mock_schema_service_class.return_value = fake_schema_service
+    mock_schema_service_class.invalidate_cache = MagicMock()
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", mock_schema_service_class)
+
+    mock_llm = MagicMock()
+    mock_llm.generate_sql_candidate.return_value = {
+        "sql": "DROP TABLE company_details;",
+        "explanation": "Drops the requested user table.",
+        "confidence_p1": 0.95,
+        "structured": True,
+    }
+    mock_llm.critique_sql.return_value = {
+        "sql": "DROP TABLE company_details;",
+        "confidence_p2": 0.9,
+        "issues": [],
+        "revised": False,
+    }
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "execution_time_ms": 1.0,
+        "rows_affected": 0,
+        "committed": False,
+        "limit_exceeded": False,
+    }
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    staged = service.process_question("drop table company details")
+    assert staged["status"] == "pending_confirmation"
+    token = staged["confirmation_token"]
+
+    confirmed = service.confirm_query(token)
+    assert confirmed["requires_confirmation"] is False
+
+    mock_schema_service_class.invalidate_cache.assert_called()
 
 
 def test_multi_turn_context_is_strictly_user_scoped(monkeypatch, tmp_path):

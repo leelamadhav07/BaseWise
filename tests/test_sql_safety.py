@@ -44,20 +44,47 @@ def test_safety_rejects_empty(safety_service):
 @pytest.mark.parametrize(
     "sql",
     [
-        "DROP TABLE customers;",
-        "TRUNCATE TABLE customers;",
         "GRANT ALL PRIVILEGES ON customers TO public;",
         "REVOKE ALL ON customers FROM public;",
         "COPY customers TO '/tmp/out.csv';",
         "EXECUTE my_prepared_stmt;",
         "CREATE FUNCTION hack() RETURNS INT AS 'SELECT 1' LANGUAGE SQL;",
         "ALTER DATABASE postgres SET log_statement = 'none';",
+        "TRUNCATE TABLE customers;",
     ],
 )
 def test_safety_blocks_ddl_privileges_and_commands(safety_service, sql):
     assessment = safety_service.assess_risk(sql)
     assert assessment["safe"] is False
     assert assessment["risk_score"] == 100
+    assert assessment["risk_level"] == "blocked"
+
+
+def test_safety_allows_drop_table_user_table_high_risk_hitl(safety_service):
+    assessment = safety_service.assess_risk("DROP TABLE company_details;")
+    assert assessment["safe"] is True
+    assert assessment["operation"] == "DROP"
+    assert assessment["risk_score"] == 95
+    assert assessment["risk_level"] == "high"
+    assert "never auto-executed" in " ".join(assessment["risk_reasons"]).lower()
+
+
+def test_safety_blocks_drop_internal_tables(safety_service):
+    for sql in (
+        "DROP TABLE users;",
+        "DROP TABLE refresh_tokens;",
+        "DROP TABLE query_history;",
+    ):
+        assessment = safety_service.assess_risk(sql)
+        assert assessment["safe"] is False, sql
+        assert assessment["risk_level"] == "blocked", sql
+        assert "internal" in assessment["message"].lower(), sql
+
+
+def test_safety_blocks_drop_internal_table_without_schema(safety_service):
+    # Internal-table protection must hold even when no schema context is supplied.
+    assessment = safety_service.assess_risk("DROP TABLE users;")
+    assert assessment["safe"] is False
     assert assessment["risk_level"] == "blocked"
 
 

@@ -152,6 +152,11 @@ export interface QueryResponse {
   status?: string;
   rows?: unknown[][];
   columns?: string[];
+  identifier_corrections?: Array<{
+    original: string;
+    corrected: string;
+    type: string;
+  }>;
 }
 
 export type HistoryStatus =

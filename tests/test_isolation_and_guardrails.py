@@ -237,14 +237,14 @@ def test_per_user_database_isolation_and_logout_cleanup(client, monkeypatch, tmp
     assert "No active database connected" in rerun_disconnected.json()["detail"]
 
 
-def test_ddl_prompts_return_blocked_ddl_message(client, monkeypatch, tmp_path):
-    """DDL/natural-language schema-altering prompts must return the accurate blocked-DDL
-    message, NOT the off-topic "doesn't appear to be a database query" message."""
-    db_file = tmp_path / "ddl.db"
+def test_ddl_prompt_stages_user_table_drop_for_hitl(client, monkeypatch, tmp_path):
+    """User-table DROP is allowed, staged for HITL (200 pending_confirmation),
+    NOT blocked with a 400 and NOT mistaken for off-topic."""
+    db_file = tmp_path / "ddl2.db"
     auth_svc = AuthService(db_path=db_file)
     history_svc = HistoryService(db_path=db_file)
     mock_llm = MagicMock()
-    mock_llm.generate_sql.return_value = "SELECT 1"
+    mock_llm.generate_sql.return_value = "DROP TABLE orders;"
     mock_llm.generate_answer.return_value = "Ok"
 
     query_svc = QueryService(
@@ -259,9 +259,8 @@ def test_ddl_prompts_return_blocked_ddl_message(client, monkeypatch, tmp_path):
     app.dependency_overrides[get_history_service] = lambda: history_svc
     app.dependency_overrides[get_query_service] = lambda: query_svc
 
-    tokens = _register_and_login(client, "ddl@example.com")
+    tokens = _register_and_login(client, "ddl2@example.com")
     headers = {"Authorization": f"Bearer {tokens['access_token']}"}
-
     assert (
         client.post(
             "/database/connect",
@@ -271,17 +270,16 @@ def test_ddl_prompts_return_blocked_ddl_message(client, monkeypatch, tmp_path):
         == 200
     )
 
-    for ddl_question in [
-        "drop table orders",
-        "truncate table orders",
-    ]:
-        resp = client.post("/query/", headers=headers, json={"question": ddl_question})
-        assert resp.status_code == 400, f"DDL prompt {ddl_question!r} did not return 400"
-        detail = resp.json()["detail"]
-        assert "Destructive schema statements" in detail, f"Wrong message for {ddl_question!r}: {detail}"
-        assert "doesn't appear to be a database query" not in detail
-
-    mock_llm.generate_sql.assert_not_called()
+    resp = client.post("/query/", headers=headers, json={"question": "drop table orders"})
+    assert resp.status_code == 200, resp.json()
+    payload = resp.json()
+    assert payload["safe"] is True
+    assert payload["requires_confirmation"] is True
+    assert payload["status"] == "pending_confirmation"
+    assert "DROP TABLE orders" in payload["sql"]
+    assert payload.get("result") is None
+    assert "doesn't appear to be a database query" not in (payload.get("message") or "")
+    mock_llm.generate_sql.assert_called()
 
 
 def test_greeting_returns_database_scoped_assistant_reply(client, monkeypatch, tmp_path):

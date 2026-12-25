@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { connectDatabase, disconnectDatabase, getDatabaseStatus } from "../api/database";
-import { fetchSchema } from "../api/schema";
+import { fetchSchema, refreshSchema as refreshSchemaApi } from "../api/schema";
 import { useAuth } from "./AuthContext";
 import type { SchemaResponse } from "../types/api";
 
@@ -31,7 +31,7 @@ interface DatabaseContextValue {
   schema: SchemaResponse | null;
   schemaLoading: boolean;
   refreshStatus: () => Promise<void>;
-  refreshSchema: () => Promise<void>;
+  refreshSchema: (force?: boolean) => Promise<void>;
   connect: (databaseUrl?: string) => Promise<void>;
   disconnect: () => Promise<void>;
 }
@@ -162,9 +162,10 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
     }
   }, [userId, applyDisconnected, fetchSchemaForConnection, persist]);
 
-  const refreshSchema = useCallback(async () => {
-    const loaded = await fetchSchemaForConnection();
+  const refreshSchema = useCallback(async (force: boolean = false): Promise<void> => {
+    const loaded = await (force ? refreshSchemaApi() : fetchSchemaForConnection());
     if (!loaded) return;
+    setSchema(loaded);
     setConnectionMeta((previous) => {
       const next: ConnectionMeta = {
         database: previous?.database ?? null,
@@ -175,7 +176,7 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
       persist(true, next);
       return next;
     });
-  }, [fetchSchemaForConnection, persist]);
+  }, [fetchSchemaForConnection, persist, refreshSchemaApi]);
 
   const connect = useCallback(
     async (databaseUrl?: string) => {

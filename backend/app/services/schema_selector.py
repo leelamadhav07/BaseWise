@@ -5,6 +5,7 @@ matching tables, expands one hop across foreign keys, and prunes the rendered
 schema to a character budget while preserving keys and date columns.
 """
 
+import difflib
 import re
 from typing import Any, Callable, Optional
 
@@ -68,6 +69,8 @@ _SYNONYMS = {
 }
 
 _DATE_TYPE_TOKENS = ("date", "time", "timestamp", "datetime", "period", "month", "year", "day")
+
+IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _tokenize_identifier(name: Any) -> list[str]:
@@ -462,3 +465,68 @@ def select_tables(
         conversation_context=conversation_context,
         row_counts=row_counts,
     )["selected_tables"]
+
+
+def _collect_schema_names(schema: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (tables {lower: original}, columns {lower: original}) for real user tables.
+
+    Internal BaseWise auth tables are excluded from the correction candidate pool
+    so misspellings are never "corrected" into internal tables unless explicitly named.
+    """
+    tables: dict[str, str] = {}
+    columns: dict[str, str] = {}
+    schema_tables = schema.get("tables") if isinstance(schema, dict) else None
+    if not isinstance(schema_tables, dict):
+        return tables, columns
+    for name, info in schema_tables.items():
+        if _is_internal_app_table(name, info):
+            continue
+        tables[str(name).lower()] = str(name)
+        if isinstance(info, dict):
+            for column in info.get("columns", []) or []:
+                col_name = _column_name(column)
+                if col_name:
+                    columns[col_name.lower()] = col_name
+    return tables, columns
+
+
+def correct_identifiers(
+    question: str,
+    schema: Any,
+    *,
+    threshold: float = 0.72,
+) -> dict[str, Any]:
+    """Fuzzy-correct misspelled table/column mentions against the live schema.
+
+    Returns ``{corrected_question, corrections}`` where each correction is
+    ``{original, corrected, type}``. Only tokens above ``threshold`` similarity
+    to a real schema name are corrected. Never invents identifiers absent from
+    the schema.
+    """
+    tables, columns = _collect_schema_names(schema)
+    all_names = {**tables, **columns}
+    name_types = {name: "table" for name in tables}
+    name_types.update({name: "column" for name in columns})
+
+    tokens = IDENTIFIER_RE.findall(question or "")
+    corrections: list[dict[str, str]] = []
+    corrected = question
+
+    for token in tokens:
+        low = token.lower()
+        if low in all_names or low in _STOPWORDS or len(low) < 3:
+            continue
+        candidates = list(all_names.keys())
+        matches = difflib.get_close_matches(low, candidates, n=1, cutoff=threshold)
+        if not matches:
+            continue
+        match = matches[0]
+        pattern = rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])"
+        if not re.search(pattern, corrected):
+            continue
+        corrected = re.sub(pattern, match, corrected)
+        corrections.append(
+            {"original": token, "corrected": match, "type": name_types.get(match, "column")}
+        )
+
+    return {"corrected_question": corrected, "corrections": corrections}

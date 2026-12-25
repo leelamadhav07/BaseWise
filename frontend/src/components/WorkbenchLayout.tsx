@@ -126,7 +126,7 @@ function WorkbenchShell() {
     setSchemaRefreshing(true);
     setSchemaError(null);
     try {
-      await refreshSchema();
+      await refreshSchema(true);
     } catch (err) {
       setSchemaError(err instanceof ApiError ? err.message : "Failed to refresh schema.");
     } finally {

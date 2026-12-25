@@ -109,7 +109,7 @@ def test_automatic_recording_across_query_and_confirm_flows(client, monkeypatch,
         monkeypatch,
         sql_sequence=[
             "SELECT id FROM books",
-            "DROP TABLE books;",
+            "DELETE FROM books;",
             "UPDATE books SET title = 'Revised' WHERE id = 1 RETURNING id",
         ],
         answer="Done.",
