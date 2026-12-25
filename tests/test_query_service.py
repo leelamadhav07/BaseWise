@@ -6,7 +6,7 @@ import pytest
 from app.services import llm_service as llm_module
 from app.services import query_service as query_service_module
 from app.services.history_service import HistoryService
-from app.services.llm_service import LLMService
+from app.services.llm_service import LLMService, _parse_sql_candidate
 from app.services.query_service import QueryService
 from app.services.schema_service import SchemaService
 from app.services.sql_execution_service import SQLExecutionError
@@ -669,6 +669,107 @@ def test_schema_cache_cleared_after_drop_ddl_succeeds(monkeypatch):
     assert confirmed["requires_confirmation"] is False
 
     mock_schema_service_class.invalidate_cache.assert_called()
+
+
+def test_parse_sql_candidate_extracts_fenced_sql_from_non_json_text():
+    content = (
+        "Here is the DDL:\n"
+        "```sql\nCREATE TABLE employee (empid INTEGER PRIMARY KEY, empname TEXT NOT NULL);\n```"
+    )
+    parsed = _parse_sql_candidate(content)
+    assert parsed["sql"].startswith("CREATE TABLE")
+    assert parsed["structured"] is False
+
+
+def test_generate_sql_candidate_retries_on_empty_sql(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    llm = LLMService()
+    valid_sql = "CREATE TABLE employee (empid INTEGER PRIMARY KEY, empname TEXT NOT NULL);"
+
+    calls = []
+
+    def fake_call(system_prompt, user_prompt):
+        calls.append(user_prompt)
+        if len(calls) == 1:
+            # First attempt returns empty SQL (the bug scenario).
+            return '{"sql": "", "explanation": "unsure of types", "confidence_p1": 0.5}', "groq", "test-model"
+        # Retry with strict reminder returns valid SQL.
+        return (
+            '{"sql": "' + valid_sql + '", "explanation": "Inferred types.", "confidence_p1": 0.9}',
+            "groq",
+            "test-model",
+        )
+
+    monkeypatch.setattr(llm, "_call_with_fallback", fake_call)
+    candidate = llm.generate_sql_candidate(
+        "Create a table named emplyee table with columns empid, empname",
+        {"tables": {}},
+    )
+    assert candidate["sql"] == valid_sql
+    assert "employee" in candidate["sql"]
+    assert "INTEGER" in candidate["sql"]
+    assert "TEXT" in candidate["sql"]
+    assert len(calls) == 2  # retried once
+    assert "STRICT REMINDER" in calls[1]
+
+
+def test_create_table_with_columns_infers_types_and_stages_pending_confirmation(monkeypatch):
+    fake_db, _ = _patch_dependencies(
+        monkeypatch,
+        schema={"tables": {}},
+    )
+    create_sql = "CREATE TABLE employee (empid INTEGER PRIMARY KEY, empname TEXT NOT NULL);"
+    mock_llm = MagicMock()
+    mock_llm.generate_sql_candidate.return_value = {
+        "sql": create_sql,
+        "explanation": "Creates the employee table with inferred column types.",
+        "confidence_p1": 0.95,
+        "structured": True,
+    }
+    mock_llm.critique_sql.return_value = {
+        "sql": create_sql,
+        "confidence_p2": 0.9,
+        "issues": [],
+        "revised": False,
+    }
+    mock_exec = MagicMock()
+    mock_exec.execute.return_value = {
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": False,
+        "execution_time_ms": 1.0,
+        "rows_affected": 0,
+        "committed": False,
+        "limit_exceeded": False,
+    }
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    response = service.process_question(
+        "Create a table named emplyee table with columns empid, empname", user_id=1
+    )
+
+    assert response["safe"] is True
+    assert response["requires_confirmation"] is True
+    assert response["status"] == "pending_confirmation"
+    assert "sample_table" not in response["sql"]
+    assert "CREATE TABLE employee" in response["sql"]
+    assert "INTEGER" in response["sql"]
+    assert "TEXT" in response["sql"]
+    assert response["result"] is None
+    # Staged for confirmation, never auto-executed: only a dry-run is issued.
+    mock_exec.execute.assert_called_once_with(
+        fake_db,
+        create_sql,
+        is_mutation=True,
+        dry_run=True,
+    )
 
 
 def test_multi_turn_context_is_strictly_user_scoped(monkeypatch, tmp_path):

@@ -56,6 +56,8 @@ DML_OPERATIONS = {"INSERT", "UPDATE", "DELETE"}
 DDL_OPERATIONS = {"CREATE", "ALTER", "DROP"}
 MUTATION_OPERATIONS = DML_OPERATIONS | DDL_OPERATIONS
 
+_CREATE_TABLE_RE = re.compile(r"\bcreate\s+table\b", re.IGNORECASE)
+
 _DB_URL_RE = re.compile(r"postgres(?:ql)?://[^\s\"']+", re.IGNORECASE)
 _SECRET_KV_RE = re.compile(r"(password|passwd|secret|api_key)\s*=\s*[^\s,;]+", re.IGNORECASE)
 
@@ -187,6 +189,20 @@ class QueryService:
         except ValueError as exc:
             if str(exc) == OFF_TOPIC_ERROR_MESSAGE:
                 return self._handle_off_topic(question)
+            if (
+                _CREATE_TABLE_RE.search(question or "")
+                and ("empty SQL" in str(exc) or "no SQL statement" in str(exc))
+            ):
+                # User asked to CREATE TABLE but provided no usable columns (or the LLM
+                # could not infer them). Return a friendly clarification in the Answer
+                # card instead of a yellow Execution Notice.
+                return self._chat_response(
+                    question,
+                    "I can help you create that table. Please specify the columns and their data types "
+                    "(for example: 'id INTEGER PRIMARY KEY, name TEXT NOT NULL'), and I'll generate the "
+                    "CREATE TABLE statement for your confirmation.",
+                    "clarification",
+                )
             response = self._handle_generation_error(
                 question=question,
                 message=str(exc),

@@ -501,7 +501,8 @@ DATABASE SCHEMA:
 RULES:
 1. For SELECT, INSERT, UPDATE, or DELETE against existing tables, use only tables and columns present in the provided schema so existing identifiers are accurate.
 2. You ARE explicitly allowed and expected to generate safe PostgreSQL DDL (CREATE TABLE, ALTER TABLE, CREATE INDEX) and DML (INSERT, UPDATE, DELETE), including brand-new table names or columns that are not yet in the provided schema when the user asks for them.
-3. Never refuse a schema change or DML request merely because its target table or column is absent from the current schema. Generate the requested DDL/DML statement.
+3. When the user names columns without data types (for example 'empid, empname'), infer sensible PostgreSQL types: INTEGER/BIGINT for id-like columns, TEXT for name-like columns, TIMESTAMP for date-like columns, and so on. Make the first id-like column the PRIMARY KEY. Do not leave columns untyped.
+4. Never refuse a schema change or DML request merely because its target table or column is absent from the current schema. Generate the requested DDL/DML statement.
 4. Generate PostgreSQL-compatible SQL for SELECT, CTE (WITH), window functions, INSERT, UPDATE, DELETE, CREATE TABLE, or ALTER TABLE requests. CREATE INDEX requests are also allowed.
 5. Generate only one SQL statement.
 6. Do not execute the query.
@@ -617,29 +618,53 @@ DATABASE SCHEMA:
 RULES:
 1. For SELECT, INSERT, UPDATE, or DELETE against existing tables, use only tables and columns present in the provided schema so existing identifiers are accurate.
 2. You ARE explicitly allowed and expected to generate safe PostgreSQL DDL (CREATE TABLE, ALTER TABLE, CREATE INDEX) and DML (INSERT, UPDATE, DELETE), even for brand-new table names or columns that are not yet in the provided schema when the user asks for them.
-3. Never return "sql": null merely because a requested new table or column is absent from the schema or because the request changes schema structure. Generate the requested DDL/DML statement.
-4. Generate one PostgreSQL-compatible statement for SELECT, CTE (WITH), INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, CREATE INDEX, or DROP TABLE requests. CREATE INDEX requests are also allowed.
-5. Do not execute the query.
-6. You MAY generate DROP TABLE against a user-requested table; it is allowed but always staged for human-in-the-loop confirmation and NEVER auto-executed. Never DROP or TRUNCATE internal BaseWise tables (users, refresh_tokens, query_history). Never use GRANT, REVOKE, COPY, EXECUTE, or MERGE.
-7. CREATE TABLE, ALTER TABLE, and CREATE INDEX are allowed and will be gated behind human-in-the-loop dry-run confirmation.
-8. For INSERT, UPDATE, and DELETE include RETURNING * where appropriate.
-9. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE.
-10. Always preserve the exact table name the user asked for; correct only obvious typos when clearly intended. Never invent unrelated table names like 'sample_table' or random columns like 'pname'.
-11. If the user asks to CREATE TABLE without specifying any columns, do NOT generate a guessed CREATE TABLE. Return a short clarification asking for the columns (or a suggested schema in text) without executing anything.
-12. Only if the request is conversational, a greeting, or truly unrelated to databases, SQL, schema, or data, set "sql" to null and explain why in "explanation". Never fabricate a query or return a no-op placeholder statement.
+3. When the user names columns without data types (for example 'empid, empname'), infer sensible PostgreSQL types: INTEGER/BIGINT for id-like columns, TEXT for name-like columns, TIMESTAMP for date-like columns, and so on. Make the first id-like column the PRIMARY KEY. Do not leave columns untyped.
+4. Never return "sql": null merely because a requested new table or column is absent from the schema or because the request changes schema structure. Generate the requested DDL/DML statement.
+5. Generate one PostgreSQL-compatible statement for SELECT, CTE (WITH), INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, CREATE INDEX, or DROP TABLE requests. CREATE INDEX requests are also allowed.
+6. Do not execute the query.
+7. You MAY generate DROP TABLE against a user-requested table; it is allowed but always staged for human-in-the-loop confirmation and NEVER auto-executed. Never DROP or TRUNCATE internal BaseWise tables (users, refresh_tokens, query_history). Never use GRANT, REVOKE, COPY, EXECUTE, or MERGE.
+8. CREATE TABLE, ALTER TABLE, and CREATE INDEX are allowed and will be gated behind human-in-the-loop dry-run confirmation.
+9. For INSERT, UPDATE, and DELETE include RETURNING * where appropriate.
+10. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE.
+11. Always preserve the exact table name the user asked for; correct only obvious typos when clearly intended. Never invent unrelated table names like 'sample_table' or random columns like 'pname'.
+12. If the user asks to CREATE TABLE without specifying any columns, do NOT generate a guessed CREATE TABLE. Return a short clarification asking for the columns (or a suggested schema in text) without executing anything.
+13. Only if the request is conversational, a greeting, or truly unrelated to databases, SQL, schema, or data, set "sql" to null and explain why in "explanation". Never fabricate a query or return a no-op placeholder statement.
 
 Return ONLY a JSON object with exactly these keys:
 {{"sql": "<one SQL statement>", "explanation": "<short reason why this SQL answers the question>", "confidence_p1": <number between 0.0 and 1.0>}}
 """
-        content, _, _ = self._call_with_fallback(
-            system_prompt=(
-                "You generate safe, valid PostgreSQL SQL for read queries, guarded DML, and "
-                "HITL-confirmed DDL (CREATE TABLE, ALTER TABLE, CREATE INDEX, DROP TABLE) including "
-                "explicitly requested new tables and columns, and report calibrated confidence as strict JSON."
-            ),
-            user_prompt=prompt,
-        )
-        return _parse_sql_candidate(content)
+        last_error: Optional[ValueError] = None
+        for attempt in range(2):
+            user_prompt = prompt
+            if attempt == 1:
+                user_prompt = (
+                    prompt
+                    + "\n\nSTRICT REMINDER: Your previous response contained no usable SQL in the \"sql\" field. "
+                    "You MUST return valid PostgreSQL CREATE TABLE SQL. Infer sensible data types for any "
+                    "columns named without types, preserve the requested table name (fixing only obvious typos), "
+                    "and put the full statement in the \"sql\" field. Do not return empty sql or clarification text."
+                )
+            content, _, _ = self._call_with_fallback(
+                system_prompt=(
+                    "You generate safe, valid PostgreSQL SQL for read queries, guarded DML, and "
+                    "HITL-confirmed DDL (CREATE TABLE, ALTER TABLE, CREATE INDEX, DROP TABLE) including "
+                    "explicitly requested new tables and columns, and report calibrated confidence as strict JSON."
+                ),
+                user_prompt=user_prompt,
+            )
+            try:
+                return _parse_sql_candidate(content)
+            except ValueError as exc:
+                msg = str(exc)
+                if msg == OFF_TOPIC_ERROR_MESSAGE:
+                    raise
+                last_error = exc
+                if attempt == 0:
+                    continue  # retry once with the strict reminder below
+                raise
+        if last_error is not None:
+            raise last_error
+        raise ValueError("LLM returned an empty SQL response")
 
     def critique_sql(
         self,
