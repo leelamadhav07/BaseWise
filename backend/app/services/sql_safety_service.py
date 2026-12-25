@@ -13,7 +13,7 @@ class SQLSafetyService:
     Defensive validation and AST risk-scoring layer for generated SQL queries.
     Allows read-only SELECT/UNION queries, controlled user-table DML
     (INSERT, UPDATE, DELETE), and high-risk HITL-gated DDL (CREATE TABLE,
-    ALTER TABLE) while strictly blocking destructive DDL (DROP, TRUNCATE),
+    ALTER TABLE, CREATE INDEX) while strictly blocking destructive DDL (DROP, TRUNCATE),
     privilege/command statements, multi-statements, system schema writes,
     internal app-table collisions, and unscoped/tautological UPDATE or DELETE.
     """

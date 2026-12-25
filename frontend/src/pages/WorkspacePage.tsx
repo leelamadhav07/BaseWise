@@ -38,24 +38,43 @@ function formatProviderName(provider?: string): string {
 
 /**
  * Render an answer summary safely without dangerouslySetInnerHTML.
- * Parses **bold**, bullet points (- / *), and numbered lists (1. / 2. / 3.)
- * into properly aligned React JSX.
+ * Supports Markdown headings, paragraphs, bullet/numbered lists, fenced code,
+ * inline code, and **bold** styling.
  */
 function renderAnswerSummary(answer: string): ReactElement {
-  const lines = answer.split("\n");
+  const lines = answer.replace(/\r\n/g, "\n").split("\n");
   const nodes: ReactElement[] = [];
   let currentList: "ul" | "ol" | null = null;
   let listItems: ReactElement[] = [];
+  let paragraphLines: string[] = [];
+  let inCodeBlock = false;
+  let codeLines: string[] = [];
+
+  const flushParagraph = () => {
+    if (paragraphLines.length === 0) return;
+    const paragraph = paragraphLines.join(" ");
+    paragraphLines = [];
+    nodes.push(
+      <p key={nodes.length} className="text-[#151515] leading-relaxed mb-2">
+        {renderInlineMarkdown(paragraph)}
+      </p>,
+    );
+  };
 
   const flushList = () => {
-    if (!currentList || listItems.length === 0) return;
+    if (!currentList || listItems.length === 0) {
+      currentList = null;
+      listItems = [];
+      return;
+    }
+    const ListTag = currentList;
     nodes.push(
-      currentList === "ul" ? (
-        <ul className="list-disc pl-6 space-y-1.5 text-[#151515] leading-relaxed mt-2">
+      ListTag === "ul" ? (
+        <ul key={nodes.length} className="list-disc pl-6 space-y-1.5 text-[#151515] leading-relaxed mt-1 mb-2">
           {listItems}
         </ul>
       ) : (
-        <ol className="list-decimal pl-6 space-y-1.5 text-[#151515] leading-relaxed mt-2">
+        <ol key={nodes.length} className="list-decimal pl-6 space-y-1.5 text-[#151515] leading-relaxed mt-1 mb-2">
           {listItems}
         </ol>
       ),
@@ -64,55 +83,168 @@ function renderAnswerSummary(answer: string): ReactElement {
     listItems = [];
   };
 
+  const flushBlocks = () => {
+    flushParagraph();
+    flushList();
+  };
+
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
     const trimmed = line.trim();
-    const bulletMatch = trimmed.match(/^[-*]\s+(.*)$/);
-    const numberMatch = trimmed.match(/^\d+\.\s+(.*)$/);
+    const fenceMatch = trimmed.match(/^```[\w-]*\s*$/);
 
-    if (bulletMatch || numberMatch) {
-      // Flush any pending intro paragraph before starting a list.
-      flushList();
-      currentList = bulletMatch ? "ul" : "ol";
-      const content = (bulletMatch?.[1] ?? numberMatch?.[1] ?? "").trim();
-      listItems.push(
-        <li key={nodes.length + listItems.length} className="mb-1">
-          {renderInlineBold(content)}
-        </li>,
-      );
-    } else {
-      // Flush the list when hitting a non-list line.
-      flushList();
-      currentList = null;
-      if (trimmed.length > 0) {
+    if (fenceMatch) {
+      if (inCodeBlock) {
+        const codeText = codeLines.join("\n");
+        codeLines = [];
+        inCodeBlock = false;
         nodes.push(
-          <p key={nodes.length} className="text-[#151515] leading-relaxed mb-2">
-            {renderInlineBold(trimmed)}
-          </p>,
+          <pre
+            key={nodes.length}
+            className="mt-2 mb-3 overflow-x-auto rounded-lg border border-[#2A2D37] bg-[#16181D] p-3.5 text-[12px] leading-relaxed text-[#E6E6E6]"
+          >
+            <code className="whitespace-pre font-mono">{codeText}</code>
+          </pre>,
+        );
+      } else {
+        flushBlocks();
+        inCodeBlock = true;
+      }
+      continue;
+    }
+
+    if (inCodeBlock) {
+      codeLines.push(rawLine);
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.*)$/);
+    if (headingMatch) {
+      flushBlocks();
+      const level = headingMatch[1].length;
+      const content = renderInlineMarkdown(headingMatch[2].trim());
+      if (level <= 2) {
+        nodes.push(
+          <h2 key={nodes.length} className="mt-4 mb-2 text-[15px] font-semibold text-[#111111] first:mt-0">
+            {content}
+          </h2>,
+        );
+      } else if (level === 3) {
+        nodes.push(
+          <h3 key={nodes.length} className="mt-4 mb-1.5 text-[14px] font-semibold text-[#111111] first:mt-0">
+            {content}
+          </h3>,
+        );
+      } else {
+        nodes.push(
+          <h4 key={nodes.length} className="mt-3 mb-1.5 text-[13px] font-semibold text-[#111111] first:mt-0">
+            {content}
+          </h4>,
         );
       }
+      continue;
     }
+
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushBlocks();
+      nodes.push(<hr key={nodes.length} className="my-3 border-[#E5E5E5]" />);
+      continue;
+    }
+
+    const bulletMatch = trimmed.match(/^[-*+]\s+(.*)$/);
+    const numberMatch = trimmed.match(/^\d+[.)]\s+(.*)$/);
+    if (bulletMatch || numberMatch) {
+      flushParagraph();
+      const nextList: "ul" | "ol" = bulletMatch ? "ul" : "ol";
+      if (currentList && currentList !== nextList) flushList();
+      currentList = nextList;
+      const content = (bulletMatch?.[1] ?? numberMatch?.[1] ?? "").trim();
+      listItems.push(
+        <li key={`${nodes.length}-${listItems.length}`} className="mb-1">
+          {renderInlineMarkdown(content)}
+        </li>,
+      );
+      continue;
+    }
+
+    const quoteMatch = trimmed.match(/^>\s?(.*)$/);
+    if (quoteMatch) {
+      flushBlocks();
+      nodes.push(
+        <blockquote
+          key={nodes.length}
+          className="border-l-2 border-[#00BBCB] bg-[#F8F9FA] px-3 py-2 text-[13px] text-[#3A3B3C] leading-relaxed"
+        >
+          {renderInlineMarkdown(quoteMatch[1].trim())}
+        </blockquote>,
+      );
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      flushBlocks();
+      continue;
+    }
+
+    flushList();
+    paragraphLines.push(trimmed);
   }
-  flushList();
+
+  if (inCodeBlock && codeLines.length > 0) {
+    nodes.push(
+      <pre
+        key={nodes.length}
+        className="mt-2 mb-3 overflow-x-auto rounded-lg border border-[#2A2D37] bg-[#16181D] p-3.5 text-[12px] leading-relaxed text-[#E6E6E6]"
+      >
+        <code className="whitespace-pre font-mono">{codeLines.join("\n")}</code>
+      </pre>,
+    );
+  }
+  flushBlocks();
 
   return <div className="space-y-3">{nodes}</div>;
 }
 
 /**
- * Render inline **bold** markdown into <strong> elements without dangerouslySetInnerHTML.
+ * Render inline Markdown (`code` and **bold**) safely without dangerouslySetInnerHTML.
  */
-function renderInlineBold(text: string): (string | ReactElement)[] {
-  const parts = text.split(/\*\*(.+?)\*\*/);
+function renderInlineMarkdown(text: string): (string | ReactElement)[] {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
   const nodes: (string | ReactElement)[] = [];
   parts.forEach((part, idx) => {
-    if (part.length === 0) return;
-    if (idx % 2 === 1) {
-      nodes.push(<strong key={idx} className="font-semibold">{part}</strong>);
+    if (!part) return;
+    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+      nodes.push(
+        <code
+          key={idx}
+          className="rounded border border-[#E5E5E5] bg-[#F4F7F7] px-1 py-0.5 font-mono text-[12px] text-[#111111]"
+        >
+          {part.slice(1, -1)}
+        </code>,
+      );
+    } else if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+      nodes.push(
+        <strong key={idx} className="font-semibold">
+          {part.slice(2, -2)}
+        </strong>,
+      );
     } else {
       nodes.push(part);
     }
   });
   return nodes;
+}
+
+function isAnswerOnlyResponse(response: QueryResponse): boolean {
+  return (
+    response.status === "advisory" ||
+    response.status === "conversational" ||
+    response.status === "off_topic" ||
+    response.route === "architecture_advisory" ||
+    response.route === "conversational" ||
+    response.route === "off_topic" ||
+    (!response.sql && !response.result && Boolean(response.answer))
+  );
 }
 
 const STRICT_INTERNAL_TABLES = new Set(["refresh_tokens", "query_history", "oauth_accounts"]);
@@ -486,8 +618,9 @@ export function WorkspacePage() {
             />
           ) : (
             <>
-              {/* Blocked or Execution-Error Notice */}
-              {(!response.safe || (!response.result && response.message)) && (
+              {/* Blocked or Execution-Error Notice (hidden for answer-only advisory/chat responses) */}
+              {(!response.safe ||
+                (!isAnswerOnlyResponse(response) && !response.result && Boolean(response.message))) && (
                 <div
                   className={`flex items-start gap-3 rounded-2xl border px-4 py-3.5 text-[14px] ${
                     !response.safe

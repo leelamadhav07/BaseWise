@@ -102,48 +102,56 @@ def static_validate(sql: str, schema: Any) -> dict[str, Any]:
     outcome["tables"] = referenced
 
     veto_reasons: list[str] = []
-    for name in referenced:
-        if name not in schema_index:
-            veto_reasons.append(f"Unknown table '{name}' is not in the connected schema.")
+    # HITL-gated DDL/DML may legitimately target brand-new tables/columns that
+    # cannot exist in the connected schema yet; only vet identifiers on reads.
+    is_mutation = isinstance(
+        root, (exp.Create, exp.Alter, exp.Insert, exp.Update, exp.Delete)
+    )
+    if not is_mutation:
+        for name in referenced:
+            if name not in schema_index:
+                veto_reasons.append(
+                    f"Unknown table '{name}' is not in the connected schema."
+                )
 
-    available = {
-        name: _table_columns(schema_index[name])
-        for name in referenced
-        if name in schema_index
-    }
-    all_available = set().union(*available.values()) if available else set()
-    select_aliases = {
-        _normalize(alias.alias) for alias in root.find_all(exp.Alias) if alias.alias
-    }
-    wildcard_scopes = cte_names | subquery_aliases
+        available = {
+            name: _table_columns(schema_index[name])
+            for name in referenced
+            if name in schema_index
+        }
+        all_available = set().union(*available.values()) if available else set()
+        select_aliases = {
+            _normalize(alias.alias) for alias in root.find_all(exp.Alias) if alias.alias
+        }
+        wildcard_scopes = cte_names | subquery_aliases
 
-    for column in root.find_all(exp.Column):
-        name = _normalize(column.name)
-        if not name or name == "*":
-            continue
-        qualifier = _normalize(column.table)
-
-        if qualifier:
-            if qualifier in wildcard_scopes:
+        for column in root.find_all(exp.Column):
+            name = _normalize(column.name)
+            if not name or name == "*":
                 continue
-            target = alias_map.get(qualifier, qualifier)
-            if target not in available:
-                if target not in schema_index:
+            qualifier = _normalize(column.table)
+
+            if qualifier:
+                if qualifier in wildcard_scopes:
+                    continue
+                target = alias_map.get(qualifier, qualifier)
+                if target not in available:
+                    if target not in schema_index:
+                        veto_reasons.append(
+                            f"Unknown table '{target}' referenced by column '{qualifier}.{name}'."
+                        )
+                    continue
+                if name not in available[target]:
                     veto_reasons.append(
-                        f"Unknown table '{target}' referenced by column '{qualifier}.{name}'."
+                        f"Unknown column '{target}.{name}' is not in the connected schema."
                     )
-                continue
-            if name not in available[target]:
-                veto_reasons.append(
-                    f"Unknown column '{target}.{name}' is not in the connected schema."
-                )
-        else:
-            if name in select_aliases:
-                continue
-            if name not in all_available:
-                veto_reasons.append(
-                    f"Unknown column '{name}' is not in the connected schema."
-                )
+            else:
+                if name in select_aliases:
+                    continue
+                if name not in all_available:
+                    veto_reasons.append(
+                        f"Unknown column '{name}' is not in the connected schema."
+                    )
 
     outcome["veto_reasons"] = list(dict.fromkeys(veto_reasons))
     outcome["ok"] = not veto_reasons

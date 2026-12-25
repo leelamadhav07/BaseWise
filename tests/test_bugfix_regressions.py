@@ -5,12 +5,22 @@ import pytest
 from app.services import query_service as query_service_module
 from app.services.chart_selector import select_chart
 from app.services.chat_assistant import DatabaseChatAssistant
-from app.services.intent_router import CONVERSATIONAL, OFF_TOPIC, classify_intent
-from app.services.llm_service import _extract_sql_statement, _parse_sql_candidate
+from app.services.intent_router import (
+    ARCHITECTURE_ADVISORY,
+    CONVERSATIONAL,
+    OFF_TOPIC,
+    classify_intent,
+)
+from app.services.llm_service import (
+    LLMService,
+    _extract_sql_statement,
+    _parse_sql_candidate,
+)
 from app.services.query_service import QueryService
 from app.services.schema_selector import SchemaSelector
 from app.services.sql_execution_service import SQLExecutionError
 from app.services.sql_safety_service import SQLSafetyService
+from app.services.sql_validation import static_validate
 from app.services.supabase_db_adapter import _SupabaseConnection
 
 
@@ -210,7 +220,7 @@ def test_pass1_rejects_placeholder_and_extracts_ddl_statements():
 
 
 def test_off_topic_prompt_is_deterministic_and_skips_schema_llm_and_execution(monkeypatch):
-    assert classify_intent("Write me a Python script to scrape weather data.") == OFF_TOPIC
+    assert classify_intent("Write a Python script to scrape weather data.") == OFF_TOPIC
     schema = {
         "tables": {
             "orders": {
@@ -234,7 +244,7 @@ def test_off_topic_prompt_is_deterministic_and_skips_schema_llm_and_execution(mo
         sql_execution_service=mock_exec,
     )
 
-    resp = service.process_question("Write me a Python script to scrape weather data.")
+    resp = service.process_question("Write a Python script to scrape weather data.")
     assert resp["route"] == "off_topic"
     assert resp["sql"] is None
     assert resp["result"] is None
@@ -295,3 +305,272 @@ def test_supabase_cursor_executes_placeholder_query_through_real_adapter_path():
     cursor.execute("SELECT 1")
     assert calls == [("SELECT 1", True)]
     assert cursor.fetchall() == [(1,)]
+
+
+def test_create_table_with_new_table_name_stages_pending_confirmation(monkeypatch):
+    schema = {
+        "tables": {
+            "orders": {
+                "columns": [{"name": "id", "type": "integer"}],
+                "primary_keys": ["id"],
+                "foreign_keys": [],
+            }
+        }
+    }
+    fake_db = object()
+    fake_schema = MagicMock()
+    fake_schema.get_schema.return_value = schema
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema)
+
+    create_sql = (
+        "CREATE TABLE regions_summary "
+        "(region TEXT PRIMARY KEY, target_revenue NUMERIC);"
+    )
+    mock_llm = MagicMock()
+    mock_llm.generate_sql_candidate.return_value = {
+        "sql": create_sql,
+        "explanation": "Creates the requested brand-new table.",
+        "confidence_p1": 0.95,
+        "structured": True,
+    }
+    mock_llm.critique_sql.return_value = {
+        "sql": create_sql,
+        "confidence_p2": 0.9,
+        "issues": [],
+        "revised": False,
+    }
+    mock_exec = MagicMock()
+    mock_exec.execute.side_effect = [
+        {
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "truncated": False,
+            "execution_time_ms": 1.0,
+            "rows_affected": 0,
+            "committed": False,
+        },
+        {
+            "columns": [],
+            "rows": [],
+            "row_count": 0,
+            "truncated": False,
+            "execution_time_ms": 1.0,
+            "rows_affected": 0,
+        },
+    ]
+
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+    response = service.process_question(
+        "Create a table called regions_summary with region as text primary key "
+        "and target_revenue as numeric."
+    )
+
+    assert response["route"] == "full_pipeline"
+    assert response["safe"] is True
+    assert response["sql"] == create_sql
+    assert response["status"] == "pending_confirmation"
+    assert response["requires_confirmation"] is True
+    assert response["confirmation_token"]
+    assert "not permitted" not in response["message"].lower()
+    assert "schema only includes" not in response["message"].lower()
+    mock_exec.execute.assert_called_once_with(
+        fake_db,
+        create_sql,
+        is_mutation=True,
+        dry_run=True,
+    )
+
+    confirmed = service.confirm_query(response["confirmation_token"])
+    assert mock_exec.execute.call_count == 2
+    assert confirmed["safe"] is True
+    assert mock_exec.execute.call_args_list[1].kwargs == {"is_mutation": True}
+
+
+def test_llm_prompts_allow_new_table_ddl_and_use_architect_prompt(monkeypatch):
+    captured = {}
+
+    def fake_call(system_prompt, user_prompt):
+        captured["system"] = system_prompt
+        captured["user"] = user_prompt
+        return (
+            '{"sql": "CREATE TABLE regions_summary '
+            '(region TEXT PRIMARY KEY, target_revenue NUMERIC);", '
+            '"explanation": "Creates the requested table.", '
+            '"confidence_p1": 0.93}',
+            "groq",
+            "test-model",
+        )
+
+    llm = LLMService(groq_api_key="test-key", gemini_api_key="")
+    monkeypatch.setattr(llm, "_call_with_fallback", fake_call)
+    candidate = llm.generate_sql_candidate(
+        "Create a table called regions_summary with region as text primary key "
+        "and target_revenue as numeric.",
+        {"tables": {"orders": {"columns": [{"name": "id"}]}}},
+    )
+    assert candidate["sql"].startswith("CREATE TABLE regions_summary")
+    ddl_prompt = captured["user"]
+    assert "explicitly allowed" in ddl_prompt.lower()
+    assert "brand-new table names" in ddl_prompt
+    assert "CREATE INDEX" in ddl_prompt
+    assert "Use ONLY tables and columns present" not in ddl_prompt
+    assert "Never invent tables or columns" not in ddl_prompt
+    assert "cannot be answered with the available tables" not in ddl_prompt
+
+    def fake_advisory(system_prompt, user_prompt):
+        captured["advisory_system"] = system_prompt
+        captured["advisory_user"] = user_prompt
+        return (
+            "### Core Tables\n- `amazon_orders` ...\n"
+            "### Recommended Indexes\n- B-tree ...\n"
+            "### Production Trade-offs\n- Partitioning, audit logs, read replicas.\n"
+            "### Relation to Your Current Schema\n- Connect to `orders`.",
+            "groq",
+            "test-model",
+        )
+
+    monkeypatch.setattr(llm, "_call_with_fallback", fake_advisory)
+    advisory = llm.generate_architecture_advisory(
+        "Suggest a production database design for amazon.in",
+        {"tables": {"orders": {"columns": [{"name": "id"}]}}},
+    )
+    assert "### Core Tables" in advisory
+    assert "Senior Production Database Architect" in captured["advisory_system"]
+    advisory_prompt = captured["advisory_user"]
+    assert "Core Tables" in advisory_prompt
+    assert "Recommended Indexes" in advisory_prompt
+    assert "Production Trade-offs" in advisory_prompt
+    assert "partitioning" in advisory_prompt
+    assert "GIN" in advisory_prompt
+    assert "orders" in advisory_prompt
+
+
+def test_architecture_advisory_route_returns_guidance_without_sql_or_execution(monkeypatch):
+    prompt = (
+        "so having a production level database containing relevant tables like "
+        "amazon.in can you suggest me??"
+    )
+    assert classify_intent(prompt) == ARCHITECTURE_ADVISORY
+    schema = {
+        "tables": {
+            "query_history": {
+                "columns": [{"name": "id", "type": "bigint"}],
+                "primary_keys": ["id"],
+                "foreign_keys": [],
+            },
+            "orders": {
+                "columns": [
+                    {"name": "id", "type": "integer"},
+                    {"name": "total_amount", "type": "numeric"},
+                ],
+                "primary_keys": ["id"],
+                "foreign_keys": [],
+            },
+        }
+    }
+    fake_db = object()
+    fake_schema = MagicMock()
+    fake_schema.get_schema.return_value = schema
+    monkeypatch.setattr(query_service_module, "get_database", lambda: fake_db)
+    monkeypatch.setattr(query_service_module, "SchemaService", lambda db: fake_schema)
+
+    guidance = (
+        "### Core Tables\n"
+        "- `customers` (`id` BIGINT PK, `email` TEXT UNIQUE)\n"
+        "- `orders` (`id` BIGINT PK, `customer_id` BIGINT FK -> `customers.id`)\n"
+        "### Recommended Indexes\n"
+        "- Composite B-tree on `orders(customer_id, created_at)` for customer history.\n"
+        "### Production Trade-offs\n"
+        "- Partition `orders` by month, keep audit logs, use idempotency keys and read replicas."
+    )
+    mock_llm = MagicMock()
+    mock_llm.generate_architecture_advisory.return_value = guidance
+    mock_exec = MagicMock()
+    service = QueryService(
+        llm_service=mock_llm,
+        sql_safety_service=SQLSafetyService(),
+        sql_execution_service=mock_exec,
+    )
+
+    response = service.process_question(prompt)
+
+    assert response["route"] == ARCHITECTURE_ADVISORY
+    assert response["status"] == "advisory"
+    assert response["safe"] is True
+    assert response["answer"] == guidance
+    assert response["message"] == ""
+    assert response["sql"] is None
+    assert response["result"] is None
+    assert response["rows"] == []
+    assert response["columns"] == []
+    assert response.get("chart_spec") is None
+    assert response["selected_tables"] == ["orders"]
+    passed_schema = mock_llm.generate_architecture_advisory.call_args.kwargs["schema"]
+    assert "orders" in passed_schema["tables"]
+    assert "query_history" not in passed_schema["tables"]
+    mock_llm.generate_sql.assert_not_called()
+    mock_llm.generate_sql_candidate.assert_not_called()
+    mock_llm.critique_sql.assert_not_called()
+    mock_exec.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "advisory_prompt",
+    [
+        "How should I design a production schema for an e-commerce app?",
+        "Suggest improvements to my orders table",
+        "How do I partition a large orders table?",
+        "Recommend indexes for orders",
+        "Best practices for RLS in PostgreSQL",
+        "How can I optimize this slow query?",
+        "Explain normalization vs denormalization",
+    ],
+)
+def test_intent_router_detects_database_architecture_advisory(advisory_prompt):
+    assert classify_intent(advisory_prompt) == ARCHITECTURE_ADVISORY
+
+
+def test_off_topic_script_prompt_remains_off_topic():
+    assert classify_intent("Write a Python script to scrape weather data.") == OFF_TOPIC
+
+@pytest.mark.parametrize(
+    "write_sql",
+    [
+        "CREATE TABLE regions_summary (region TEXT PRIMARY KEY, target_revenue NUMERIC);",
+        "ALTER TABLE regions_summary ADD COLUMN note TEXT;",
+        "CREATE INDEX idx_regions_summary_revenue ON regions_summary (target_revenue);",
+        "INSERT INTO regions_summary (region, target_revenue) VALUES ('north', 100);",
+        "UPDATE regions_summary SET target_revenue = 200 WHERE region = 'north';",
+        "DELETE FROM regions_summary WHERE region = 'north';",
+    ],
+)
+def test_static_validation_allows_new_table_names_for_hitl_writes(write_sql):
+    schema = {
+        "tables": {
+            "orders": {
+                "columns": [{"name": "id", "type": "integer"}],
+                "primary_keys": ["id"],
+                "foreign_keys": [],
+            }
+        }
+    }
+    result = static_validate(write_sql, schema)
+    assert result["ok"] is True
+    assert result["veto_reasons"] == []
+    assert result["is_read"] is False
+
+
+def test_static_validation_still_flags_unknown_table_on_reads():
+    result = static_validate(
+        "SELECT id FROM missing_table",
+        {"tables": {"orders": {"columns": [{"name": "id"}]}}},
+    )
+    assert result["ok"] is False
+    assert any("missing_table" in reason for reason in result["veto_reasons"])
+

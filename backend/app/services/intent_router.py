@@ -1,7 +1,7 @@
 """Deterministic, zero-LLM intent routing for incoming prompts.
 
 Routes a prompt before SQL generation into one of:
-`conversational`, `off_topic`, `simple_query`, or `full_pipeline`.
+`conversational`, `off_topic`, `architecture_advisory`, `simple_query`, or `full_pipeline`.
 """
 
 import re
@@ -10,6 +10,8 @@ from app.services.llm_service import _is_conversational_filler
 
 CONVERSATIONAL = "conversational"
 OFF_TOPIC = "off_topic"
+ARCHITECTURE_ADVISORY = "architecture_advisory"
+DB_EXPERT = ARCHITECTURE_ADVISORY
 SIMPLE_QUERY = "simple_query"
 FULL_PIPELINE = "full_pipeline"
 
@@ -55,6 +57,61 @@ _WRITE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_ACTION_START_RE = re.compile(
+    r"^(?:please\s+)?(?:create|alter|add|drop|truncate|insert|update|delete|remove|rename|grant|revoke)\b",
+    re.IGNORECASE,
+)
+
+_ADVISORY_DB_CONTEXT_RE = re.compile(
+    r"\b(?:database|databases|db|schema|data\s+model|relational\s+model|sql|tables?|quer(?:y|ies)|"
+    r"index(?:es|ing)?|slow\s+quer(?:y|ies)|query\s+(?:optimization|performance|plan)|partition(?:s|ed|ing)?|shard(?:s|ed|ing)?|"
+    r"normali[sz](?:ation|e|ing)|denormali[sz](?:ation|e|ing)|"
+    r"replicas?|replication|read\s+replicas?|rls|row[-\s]+level\s+security|"
+    r"primary\s+keys?|foreign\s+keys?|constraints?|audit\s+logs?|soft\s+deletes?|"
+    r"idempotency|architecture)\b",
+    re.IGNORECASE,
+)
+
+_ADVISORY_ENGINEERING_RE = re.compile(
+    r"\b(?:architecture|architect|design|designing|redesign|structure|model(?:ing|ling)?|"
+    r"plan(?:ning)?|normali[sz]\w*|denormali[sz]\w*|partition\w*|shard\w*|index\w*|"
+    r"optimi[sz]\w*|improv\w*|suggest\w*|recommend\w*|best\s+practices?|trade[-\s]?offs?|"
+    r"scal(?:e|es|ing|ability)|production[-\s]*(?:level|grade|ready)|"
+    r"review|audit|secure|security|safe(?:ly)?|performance|high\s+availability|"
+    r"read\s+replicas?|replication|replica\w*|rls|row[-\s]+level\s+security|"
+    r"constraint\w*|foreign\s+keys?|primary\s+keys?|soft\s+delet\w*|idempoten\w*|"
+    r"should\s+i\s+(?:use|choose|add|create|apply)|"
+    r"which\s+(?:database|schema|index|architecture))\b",
+    re.IGNORECASE,
+)
+
+_ADVISORY_DOMAIN_RE = re.compile(
+    r"\b(?:e-?commerce|ecommerce|marketplace|online\s+store|retail\s+platform|"
+    r"fintech|banking|payment\s+platform|saas|social\s+(?:app|network|platform)|"
+    r"ride[-\s]sharing|food\s+delivery|multi[-\s]?tenant|amazon(?:\.in)?|flipkart|uber|netflix)\b",
+    re.IGNORECASE,
+)
+
+_ADVISORY_DOMAIN_CONTEXT_RE = re.compile(
+    r"\b(?:database|schema|tables?|data\s+model|architecture|design|suggest\w*|recommend\w*|structure)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_architecture_advisory(normalized: str) -> bool:
+    """Detect database engineering, schema design, scaling, and production advisory prompts."""
+    if not normalized or _ACTION_START_RE.match(normalized):
+        return False
+    has_db_context = bool(_ADVISORY_DB_CONTEXT_RE.search(normalized))
+    has_engineering_intent = bool(_ADVISORY_ENGINEERING_RE.search(normalized))
+    if has_db_context and has_engineering_intent:
+        return True
+    return bool(
+        _ADVISORY_DOMAIN_RE.search(normalized)
+        and _ADVISORY_DOMAIN_CONTEXT_RE.search(normalized)
+    )
+
+
 _OFF_TOPIC_PATTERN = re.compile(
     r"\b(?:write|make|create|build|generate|compose|tell|give|code)\b[^?]*\b"
     r"(?:python|javascript|typescript|java|c\+\+|golang|ruby|php|html|css|react|bash|shell|"
@@ -90,11 +147,14 @@ def classify_intent(question: str) -> str:
     ):
         return CONVERSATIONAL
 
-    if _SCHEMA_QA_PATTERN.search(normalized):
-        return CONVERSATIONAL
-
     if _OFF_TOPIC_PATTERN.search(normalized):
         return OFF_TOPIC
+
+    if _is_architecture_advisory(normalized):
+        return ARCHITECTURE_ADVISORY
+
+    if _SCHEMA_QA_PATTERN.search(normalized):
+        return CONVERSATIONAL
 
     if _HELP_PATTERN.search(normalized):
         return CONVERSATIONAL

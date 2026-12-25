@@ -15,10 +15,13 @@ from app.services.chart_selector import ChartSelector
 from app.services.chat_assistant import KIND_OFF_TOPIC, DatabaseChatAssistant
 from app.services.confidence import compute_confidence
 from app.services.history_service import DEFAULT_HISTORY_DB_PATH, HistoryService
-from app.services.intent_router import CONVERSATIONAL as CONVERSATIONAL_ROUTE
-from app.services.intent_router import OFF_TOPIC as OFF_TOPIC_ROUTE
-from app.services.intent_router import IntentRouter
-from app.services.schema_selector import SchemaSelector
+from app.services.intent_router import (
+    ARCHITECTURE_ADVISORY as ARCHITECTURE_ADVISORY_ROUTE,
+    CONVERSATIONAL as CONVERSATIONAL_ROUTE,
+    OFF_TOPIC as OFF_TOPIC_ROUTE,
+    IntentRouter,
+)
+from app.services.schema_selector import SchemaSelector, _is_internal_app_table
 from app.services.schema_service import SchemaService
 from app.services.llm_service import (
     DEFAULT_MAX_PREVIEW_ROWS,
@@ -120,13 +123,26 @@ class QueryService:
         use_context: bool = True,
     ) -> dict:
         database = resolve_user_database(get_database, user_id)
+        route = self.intent_router.route(question)
+
+        if route == ARCHITECTURE_ADVISORY_ROUTE:
+            schema_service = (
+                SchemaService(database, user_id=user_id)
+                if "user_id" in inspect.signature(SchemaService).parameters
+                else SchemaService(database)
+            )
+            full_schema = schema_service.get_schema()
+            return self._handle_architecture_advisory(
+                question,
+                full_schema,
+                user_id=user_id,
+                use_context=use_context,
+            )
 
         # Gate DDL/natural-language schema-altering requests at the service layer,
         # before any LLM call, so mocked LLMs cannot bypass the safety policy.
         if _is_ddl_intent(question):
             raise ValueError(DDL_ERROR_MESSAGE)
-
-        route = self.intent_router.route(question)
 
         if route == OFF_TOPIC_ROUTE:
             return self._handle_off_topic(question)
@@ -381,6 +397,81 @@ class QueryService:
             self._record_history_safe(response, status="executed", user_id=user_id)
             return response
 
+    def _handle_architecture_advisory(
+        self,
+        question: str,
+        schema: Any,
+        *,
+        user_id: Optional[int] = None,
+        use_context: bool = True,
+    ) -> dict[str, Any]:
+        tables = schema.get("tables") if isinstance(schema, dict) else None
+        visible_tables = {
+            str(name): info
+            for name, info in (tables.items() if isinstance(tables, dict) else [])
+            if not _is_internal_app_table(name, info)
+        }
+        visible_schema = {"tables": visible_tables}
+        selected_tables = list(visible_tables)
+        conversation_context = self._get_user_context(
+            user_id=user_id,
+            use_context=use_context,
+        )
+
+        answer: Any = None
+        try:
+            method = getattr(self.llm_service, "generate_architecture_advisory", None)
+            if callable(method):
+                if conversation_context:
+                    try:
+                        answer = method(
+                            question=question,
+                            schema=visible_schema,
+                            conversation_context=conversation_context,
+                        )
+                    except TypeError:
+                        answer = method(question=question, schema=visible_schema)
+                else:
+                    answer = method(question=question, schema=visible_schema)
+        except Exception as exc:
+            logger.warning("Architecture advisory generation failed: %s", exc)
+            answer = None
+
+        if not isinstance(answer, str) or not answer.strip():
+            response = self._handle_generation_error(
+                question=question,
+                message="Unable to generate database architecture guidance for this request.",
+                route=ARCHITECTURE_ADVISORY_ROUTE,
+                selected_tables=selected_tables,
+            )
+            self._record_history_safe(response, status="error", user_id=user_id)
+            return response
+
+        llm_provider, llm_model = self._get_llm_metadata()
+        response = self._build_response(
+            question=question,
+            sql=None,
+            safe=True,
+            message="",
+            assessment={"risk_score": None, "risk_level": None, "risk_reasons": None},
+            answer=answer.strip(),
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+            pipeline_meta={
+                "route": ARCHITECTURE_ADVISORY_ROUTE,
+                "selected_tables": selected_tables,
+                "p1": None,
+                "p2": None,
+                "review_skipped": True,
+                "veto_reasons": [],
+            },
+        )
+        response["status"] = "advisory"
+        response["rows"] = []
+        response["columns"] = []
+        response["chart_spec"] = None
+        return response
+
     def _handle_conversational(self, question: str, schema: Any, route: str) -> dict[str, Any]:
         chat = self.chat_assistant.respond(question, schema)
         effective_route = OFF_TOPIC_ROUTE if chat.get("kind") == KIND_OFF_TOPIC else route
@@ -440,6 +531,9 @@ class QueryService:
                 "review_skipped": True,
                 "veto_reasons": [],
             },
+        )
+        response["status"] = (
+            "off_topic" if route == OFF_TOPIC_ROUTE else "conversational"
         )
         response["rows"] = []
         response["columns"] = []
