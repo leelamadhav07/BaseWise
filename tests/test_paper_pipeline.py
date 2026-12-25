@@ -154,7 +154,7 @@ def test_schema_selector_scores_keyword_matches():
 def test_schema_selector_keeps_top3_seeds_and_expands_one_hop_foreign_keys():
     result = SchemaSelector().select(_schema(), "payment audit product")
     assert len(result["seed_tables"]) == 3
-    assert result["seed_tables"] == ["audit_log", "order_items", "payments"]
+    assert result["seed_tables"] == ["audit_log", "payments", "products"]
     assert "orders" in result["selected_tables"]
     assert "products" in result["selected_tables"]
 

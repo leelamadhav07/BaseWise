@@ -9,7 +9,7 @@ import re
 from typing import Any, Optional
 
 from app.services.llm_service import _is_conversational_filler
-from app.services.schema_selector import _inflections, _tokenize_identifier
+from app.services.schema_selector import _inflections, _is_internal_app_table, _tokenize_identifier
 
 KIND_GREETING = "greeting"
 KIND_SCHEMA_QA = "schema_qa"
@@ -53,7 +53,11 @@ _STOPWORDS = {
 
 def _tables(schema: Any) -> dict[str, Any]:
     tables = schema.get("tables") if isinstance(schema, dict) else None
-    return tables if isinstance(tables, dict) else {}
+    if not isinstance(tables, dict):
+        return {}
+    return {
+        name: info for name, info in tables.items() if not _is_internal_app_table(name, info)
+    }
 
 
 def _normalize(text: str) -> str:

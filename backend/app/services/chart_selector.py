@@ -13,7 +13,7 @@ MAX_BAR_CATEGORIES = 20
 MAX_SERIES = 3
 
 _ISO_DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}")
-_NUMERIC_STRING = re.compile(r"^-?\d+(?:\.\d+)?$")
+_NUMERIC_STRING = re.compile(r"^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?$|^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
 _DATE_NAME_HINTS = ("date", "time", "month", "year", "day", "period", "created", "updated")
 
 
@@ -26,7 +26,15 @@ def _is_number(value: Any) -> bool:
 def _is_numeric_like(value: Any) -> bool:
     if _is_number(value):
         return True
-    return isinstance(value, str) and bool(_NUMERIC_STRING.match(value.strip()))
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if not _NUMERIC_STRING.match(cleaned):
+        return False
+    try:
+        return math.isfinite(float(cleaned.replace(",", "")))
+    except ValueError:
+        return False
 
 
 def _is_date_value(value: Any) -> bool:

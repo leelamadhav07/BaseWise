@@ -193,6 +193,7 @@ def test_process_question_low_risk_insert_auto_executes(monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        auto_execute_max_risk=40,
         max_sql_retries=0,
     )
     response = service.process_question("Add Solaris to books")
@@ -231,6 +232,7 @@ def test_process_question_low_risk_insert_exceeding_max_auto_rows_requires_confi
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=mock_exec,
+        auto_execute_max_risk=40,
         max_sql_retries=0,
     )
     response = service.process_question("Bulk add 75 books")

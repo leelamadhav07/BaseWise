@@ -32,7 +32,7 @@ export function LoginPage() {
       ? "OAuth sign-in failed or returned invalid credentials. Please try again."
       : null;
 
-  const [email, setEmail] = useState(routeState?.registeredEmail ?? "");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -118,7 +118,7 @@ export function LoginPage() {
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="analyst@company.com"
+                    placeholder="you@example.com"
                     className="mt-1.5 h-11 w-full rounded-lg border border-[#D4D4D8] bg-white px-3.5 text-[15px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#151515] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/20"
                   />
                 </div>
@@ -138,7 +138,7 @@ export function LoginPage() {
                       autoComplete="current-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
+                      placeholder="Enter your password"
                       className="h-11 w-full rounded-lg border border-[#D4D4D8] bg-white pr-11 pl-3.5 text-[15px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#151515] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/20"
                     />
                     <button

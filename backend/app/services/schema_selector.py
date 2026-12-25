@@ -29,7 +29,7 @@ _STOPWORDS = {
     "group", "had", "has", "have", "having", "help", "hi", "hello", "how", "in", "info",
     "information", "into", "is", "it", "its", "just", "last", "latest", "limit", "list",
     "many", "max", "me", "min", "much", "my", "new", "no", "not", "number", "of", "ok",
-    "okay", "old", "on", "only", "or", "order", "our", "over", "per", "please", "query",
+    "okay", "old", "on", "only", "or", "our", "over", "per", "please", "query",
     "recent", "record", "records", "return", "row", "rows", "run", "select", "show",
     "some", "sum", "table", "tables", "than", "that", "the", "their", "these", "they",
     "this", "those", "to", "top", "total", "under", "us", "value", "values", "was",
@@ -37,8 +37,11 @@ _STOPWORDS = {
     "would", "yes", "you", "your",
 }
 
+_STRICT_INTERNAL_TABLES = {"refresh_tokens", "query_history", "oauth_accounts"}
+_AUTH_SHARED_INTERNAL_TABLES = {"users"}
+
 _SYNONYMS = {
-    "revenue": {"sales", "amount", "total", "price", "income"},
+    "revenue": {"sales", "amount", "total", "price", "income", "value"},
     "sales": {"revenue", "amount", "total", "order"},
     "customer": {"client", "buyer", "user"},
     "client": {"customer"},
@@ -57,7 +60,11 @@ _SYNONYMS = {
     "phone": {"mobile", "telephone"},
     "mobile": {"phone"},
     "created": {"date", "timestamp", "time"},
-    "date": {"created", "timestamp", "time"},
+    "date": {"created", "timestamp", "time", "day"},
+    "daily": {"day", "date", "created", "timestamp"},
+    "monthly": {"month", "date", "created", "timestamp"},
+    "yearly": {"year", "date", "created", "timestamp"},
+    "time": {"date", "timestamp", "created", "day"},
 }
 
 _DATE_TYPE_TOKENS = ("date", "time", "timestamp", "datetime", "period", "month", "year", "day")
@@ -75,6 +82,36 @@ def _tokenize_text(text: str) -> list[str]:
     return tokens
 
 
+def _is_internal_app_table(table_name: str, table_info: Any) -> bool:
+    """Return True for BaseWise internal app-state tables so they never hijack user queries."""
+    lowered = str(table_name or "").lower()
+    if lowered in _STRICT_INTERNAL_TABLES:
+        return True
+    if lowered in _AUTH_SHARED_INTERNAL_TABLES and isinstance(table_info, dict):
+        col_names = {
+            _column_name(col).lower()
+            for col in (table_info.get("columns") or [])
+        }
+        return "hashed_password" in col_names
+    return False
+
+
+def _question_explicitly_names_table(question: str, table_name: str) -> bool:
+    """Return True when the prompt directly mentions the full table identifier."""
+    question_lower = (question or "").lower()
+    name_lower = str(table_name or "").strip().lower()
+    if not name_lower:
+        return False
+    if re.search(rf"(?<![a-z0-9_]){re.escape(name_lower)}(?![a-z0-9_])", question_lower):
+        return True
+    spaced_name = r"\s+".join(re.escape(part) for part in name_lower.split("_") if part)
+    if spaced_name and spaced_name != re.escape(name_lower):
+        return bool(
+            re.search(rf"(?<![a-z0-9_]){spaced_name}(?![a-z0-9_])", question_lower)
+        )
+    return False
+
+
 def _inflections(token: str) -> set[str]:
     variants = {token}
     if token.endswith("ies") and len(token) > 4:
@@ -86,6 +123,10 @@ def _inflections(token: str) -> set[str]:
         variants.add(token[:-1])
     elif token.endswith("s") and not token.endswith("ss") and len(token) > 3:
         variants.add(token[:-1])
+    elif len(token) > 2 and not token.endswith("s"):
+        variants.add(f"{token}s")
+    if token.endswith("y") and len(token) > 3 and token[-2] not in "aeiou":
+        variants.add(f"{token[:-1]}ies")
     return variants
 
 
@@ -326,9 +367,25 @@ class SchemaSelector:
             tables = {}
 
         keywords = self.extract_keywords(question, conversation_context)
-        scores = self.score_tables(tables, keywords)
+        candidate_tables = {
+            name: info
+            for name, info in tables.items()
+            if not _is_internal_app_table(name, info)
+            or _question_explicitly_names_table(question, name)
+        }
 
-        positive_matches = [name for name in tables if scores.get(name, 0) > 0]
+        scores = self.score_tables(candidate_tables, keywords)
+        # Keep pure overlap scoring; break ties in favor of direct table-name matches.
+        table_name_hits: dict[str, int] = {}
+        for name in candidate_tables:
+            name_tokens: set[str] = set()
+            for part in _tokenize_identifier(name):
+                name_tokens.update(_inflections(part))
+            table_name_hits[name] = (
+                1 if any(_keyword_variants(kw) & name_tokens for kw in keywords) else 0
+            )
+
+        positive_matches = [name for name in candidate_tables if scores.get(name, 0) > 0]
         is_complex = (
             bool(_COMPLEX_QUERY_RE.search(question or ""))
             or len((question or "").split()) >= 16
@@ -340,13 +397,13 @@ class SchemaSelector:
 
         matched = sorted(
             positive_matches,
-            key=lambda name: (-scores[name], name),
+            key=lambda name: (-scores[name], -table_name_hits.get(name, 0), name),
         )[:effective_top]
 
         if matched:
-            selected = self.expand_foreign_keys(tables, matched, max_hops=effective_hops)
-        elif len(tables) <= self.fallback_full_schema_tables:
-            selected = list(tables)
+            selected = self.expand_foreign_keys(candidate_tables, matched, max_hops=effective_hops)
+        elif len(candidate_tables) <= self.fallback_full_schema_tables:
+            selected = list(candidate_tables)
         else:
             counts = row_counts
             if counts is None and row_count_provider is not None:
@@ -357,15 +414,15 @@ class SchemaSelector:
             if not isinstance(counts, dict):
                 counts = {}
             selected = sorted(
-                tables,
+                candidate_tables,
                 key=lambda name: (
                     -int(counts.get(name, 0) or 0),
-                    -_column_count(tables.get(name)),
+                    -_column_count(candidate_tables.get(name)),
                     name,
                 ),
             )[: self.fallback_top_tables]
 
-        pruned, truncated = self._apply_char_budget(tables, selected)
+        pruned, truncated = self._apply_char_budget(candidate_tables, selected)
 
         return {
             "schema": {"tables": pruned},

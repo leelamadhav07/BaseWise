@@ -12,10 +12,11 @@ from typing import Any, Optional
 from app.core.app_state_db import get_app_database_url
 from app.dependencies.database import get_database, resolve_user_database
 from app.services.chart_selector import ChartSelector
-from app.services.chat_assistant import DatabaseChatAssistant
+from app.services.chat_assistant import KIND_OFF_TOPIC, DatabaseChatAssistant
 from app.services.confidence import compute_confidence
 from app.services.history_service import DEFAULT_HISTORY_DB_PATH, HistoryService
 from app.services.intent_router import CONVERSATIONAL as CONVERSATIONAL_ROUTE
+from app.services.intent_router import OFF_TOPIC as OFF_TOPIC_ROUTE
 from app.services.intent_router import IntentRouter
 from app.services.schema_selector import SchemaSelector
 from app.services.schema_service import SchemaService
@@ -25,6 +26,7 @@ from app.services.llm_service import (
     LLMService,
     OFF_TOPIC_ERROR_MESSAGE,
     _is_ddl_intent,
+    _is_placeholder_query,
 )
 from app.services.sql_safety_service import SQLSafetyService
 from app.services.sql_execution_service import SQLExecutionService, SQLExecutionError
@@ -38,7 +40,7 @@ from app.services.sql_validation import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_AUTO_EXECUTE_MAX_RISK = 40
+DEFAULT_AUTO_EXECUTE_MAX_RISK = 20
 DEFAULT_MAX_AUTO_ROWS = 50
 DEFAULT_CONFIRMATION_TTL_SECONDS = 300
 DEFAULT_MAX_SQL_RETRIES = 2
@@ -126,6 +128,9 @@ class QueryService:
 
         route = self.intent_router.route(question)
 
+        if route == OFF_TOPIC_ROUTE:
+            return self._handle_off_topic(question)
+
         schema_service = (
             SchemaService(database, user_id=user_id)
             if "user_id" in inspect.signature(SchemaService).parameters
@@ -158,7 +163,14 @@ class QueryService:
         except ValueError as exc:
             if str(exc) == OFF_TOPIC_ERROR_MESSAGE:
                 return self._handle_off_topic(question)
-            raise
+            response = self._handle_generation_error(
+                question=question,
+                message=str(exc),
+                route=route,
+                selected_tables=selected_tables,
+            )
+            self._record_history_safe(response, status="error", user_id=user_id)
+            return response
 
         llm_provider, llm_model = self._get_llm_metadata()
         retries_used = 0
@@ -187,45 +199,50 @@ class QueryService:
             is_ddl = operation in DDL_OPERATIONS
             risk_score = assessment["risk_score"]
 
-            # High/medium-risk mutations (> auto_execute_max_risk) require a dry-run and confirmation
+            # Never auto-execute write DML/DDL during POST /query/.
+            # On Supabase OAuth adapters, skip hitting the write endpoint until user confirms
+            # so missing `database:write` scope never blocks staging the preview card.
             if risk_score > self.auto_execute_max_risk:
-                try:
-                    dry_result = self.sql_execution_service.execute(
-                        database,
-                        current_sql,
-                        is_mutation=True,
-                        dry_run=True,
-                    )
-                except SQLExecutionError as e:
-                    repaired = self._attempt_sql_repair(
-                        question=question,
-                        schema=schema,
-                        failed_sql=current_sql,
-                        error=e,
-                        retries_used=retries_used,
-                        attempted_sql=attempted_sql,
-                    )
-                    if repaired is not None:
-                        attempted_sql.add(repaired)
-                        current_sql = repaired
-                        llm_provider, llm_model = self._get_llm_metadata()
-                        retries_used += 1
-                        continue
-                    response = self._build_response(
-                        question=question,
-                        sql=current_sql,
-                        safe=True,
-                        message=str(e),
-                        assessment=assessment,
-                        retries_used=retries_used,
-                        llm_provider=llm_provider,
-                        llm_model=llm_model,
-                        pipeline_meta=pipeline_meta,
-                    )
-                    self._record_history_safe(response, status="error", user_id=user_id)
-                    return response
+                is_oauth_adapter = getattr(database, "connection_mode", None) == "oauth"
+                estimated_rows: Optional[int] = None
+                if not is_oauth_adapter:
+                    try:
+                        dry_result = self.sql_execution_service.execute(
+                            database,
+                            current_sql,
+                            is_mutation=True,
+                            dry_run=True,
+                        )
+                        estimated_rows = int(dry_result.get("rows_affected") or 0)
+                    except SQLExecutionError as e:
+                        repaired = self._attempt_sql_repair(
+                            question=question,
+                            schema=schema,
+                            failed_sql=current_sql,
+                            error=e,
+                            retries_used=retries_used,
+                            attempted_sql=attempted_sql,
+                        )
+                        if repaired is not None:
+                            attempted_sql.add(repaired)
+                            current_sql = repaired
+                            llm_provider, llm_model = self._get_llm_metadata()
+                            retries_used += 1
+                            continue
+                        response = self._build_response(
+                            question=question,
+                            sql=current_sql,
+                            safe=True,
+                            message=str(e),
+                            assessment=assessment,
+                            retries_used=retries_used,
+                            llm_provider=llm_provider,
+                            llm_model=llm_model,
+                            pipeline_meta=pipeline_meta,
+                        )
+                        self._record_history_safe(response, status="error", user_id=user_id)
+                        return response
 
-                estimated_rows = int(dry_result.get("rows_affected") or 0)
                 token = self._store_confirmation(
                     question=question,
                     sql=current_sql,
@@ -237,19 +254,22 @@ class QueryService:
                     llm_model=llm_model,
                     pipeline_meta=pipeline_meta,
                 )
-                prompt_msg = (
-                    (
+                if is_ddl:
+                    prompt_msg = (
                         f"Schema DDL confirmation required before executing {operation} "
-                        f"(risk level: {assessment['risk_level']}, score: {risk_score}). "
-                        "Dry-run validated inside a rolled-back transaction."
+                        f"(risk level: {assessment['risk_level']}, score: {risk_score})."
                     )
-                    if is_ddl
-                    else (
+                elif estimated_rows is not None:
+                    prompt_msg = (
                         f"Confirmation required before executing {operation} "
                         f"(risk level: {assessment['risk_level']}, score: {risk_score}). "
                         f"Dry-run estimated {estimated_rows} row(s) affected."
                     )
-                )
+                else:
+                    prompt_msg = (
+                        f"Review and confirm this {operation} statement "
+                        f"(risk level: {assessment['risk_level']}, score: {risk_score}) before executing it."
+                    )
                 response = self._build_response(
                     question=question,
                     sql=current_sql,
@@ -363,20 +383,51 @@ class QueryService:
 
     def _handle_conversational(self, question: str, schema: Any, route: str) -> dict[str, Any]:
         chat = self.chat_assistant.respond(question, schema)
-        return self._chat_response(question, chat["message"], route)
+        effective_route = OFF_TOPIC_ROUTE if chat.get("kind") == KIND_OFF_TOPIC else route
+        return self._chat_response(question, chat["message"], effective_route)
 
     def _handle_off_topic(self, question: str) -> dict[str, Any]:
         return self._chat_response(
             question,
             self.chat_assistant.off_topic_message(),
-            CONVERSATIONAL_ROUTE,
+            OFF_TOPIC_ROUTE,
         )
+
+    def _handle_generation_error(
+        self,
+        *,
+        question: str,
+        message: str,
+        route: str,
+        selected_tables: list[str],
+    ) -> dict[str, Any]:
+        error_message = message.strip() or "Unable to generate a valid SQL query for this request."
+        response = QueryService._build_response(
+            question=question,
+            sql=None,
+            safe=True,
+            message=error_message,
+            assessment={"risk_score": None, "risk_level": None, "risk_reasons": None},
+            pipeline_meta={
+                "route": route,
+                "selected_tables": list(selected_tables),
+                "p1": None,
+                "p2": None,
+                "review_skipped": True,
+                "veto_reasons": [],
+            },
+        )
+        response["status"] = "error"
+        response["rows"] = []
+        response["columns"] = []
+        response["chart_spec"] = None
+        return response
 
     @staticmethod
     def _chat_response(question: str, message: str, route: str) -> dict[str, Any]:
-        return QueryService._build_response(
+        response = QueryService._build_response(
             question=question,
-            sql="",
+            sql=None,
             safe=True,
             message="",
             assessment={"risk_score": None, "risk_level": None, "risk_reasons": None},
@@ -390,6 +441,10 @@ class QueryService:
                 "veto_reasons": [],
             },
         )
+        response["rows"] = []
+        response["columns"] = []
+        response["chart_spec"] = None
+        return response
 
     def _select_schema(
         self,
@@ -517,6 +572,10 @@ class QueryService:
         sql = result.get("sql")
         if not isinstance(sql, str) or not sql.strip():
             return None
+        if _is_placeholder_query(sql):
+            raise ValueError(
+                "LLM returned a placeholder query instead of answering the request."
+            )
         try:
             p1 = float(result.get("confidence_p1"))
         except (TypeError, ValueError):
@@ -558,8 +617,12 @@ class QueryService:
         except (TypeError, ValueError):
             return None
         revised = result.get("sql")
+        if isinstance(revised, str) and revised.strip() and not _is_placeholder_query(revised):
+            effective_sql = revised
+        else:
+            effective_sql = sql
         return {
-            "sql": revised if isinstance(revised, str) and revised.strip() else sql,
+            "sql": effective_sql,
             "confidence_p2": max(0.0, min(1.0, p2)),
         }
 
@@ -599,7 +662,7 @@ class QueryService:
             return False
         if (
             assessment.get("operation") in MUTATION_OPERATIONS
-            and int(assessment.get("risk_score") or 0) > self.auto_execute_max_risk
+            and int(assessment.get("risk_score") or 0) >= 50
         ):
             return False
 
@@ -709,11 +772,46 @@ class QueryService:
             else:
                 result = self.sql_execution_service.execute(database, sql)
         except SQLExecutionError as e:
+            err_text = str(e)
+            if "database:write" in err_text.lower() or "scope" in err_text.lower():
+                friendly_msg = (
+                    "Missing Supabase write permission. Enable 'Database: Read & Write' "
+                    "(database:write) in Supabase Organization Settings → OAuth Apps, "
+                    "then disconnect and reconnect Supabase before confirming."
+                )
+                new_token = self._store_confirmation(
+                    question=question,
+                    sql=sql,
+                    assessment=assessment,
+                    estimated_rows_affected=entry["estimated_rows_affected"],
+                    user_id=user_id,
+                    retries_used=retries_used,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
+                    pipeline_meta=entry.get("pipeline_meta"),
+                )
+                response = self._build_response(
+                    question=question,
+                    sql=sql,
+                    safe=True,
+                    message=friendly_msg,
+                    assessment=assessment,
+                    requires_confirmation=True,
+                    confirmation_token=new_token,
+                    estimated_rows_affected=entry["estimated_rows_affected"],
+                    retries_used=retries_used,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
+                    pipeline_meta=entry.get("pipeline_meta"),
+                )
+                self._record_history_safe(response, status="error", user_id=user_id)
+                return response
+
             response = self._build_response(
                 question=question,
                 sql=sql,
                 safe=True,
-                message=str(e),
+                message=err_text,
                 assessment=assessment,
                 estimated_rows_affected=entry["estimated_rows_affected"],
                 retries_used=retries_used,
@@ -810,7 +908,7 @@ class QueryService:
         question: str,
         sql: str,
         assessment: dict[str, Any],
-        estimated_rows_affected: int,
+        estimated_rows_affected: Optional[int],
         user_id: Optional[int] = None,
         retries_used: int = 0,
         llm_provider: Optional[str] = None,
@@ -884,7 +982,7 @@ class QueryService:
     @staticmethod
     def _build_response(
         question: str,
-        sql: str,
+        sql: Optional[str],
         safe: bool,
         message: str,
         assessment: dict[str, Any],
@@ -917,6 +1015,8 @@ class QueryService:
             "llm_provider": llm_provider,
             "llm_model": llm_model,
         }
+        if requires_confirmation:
+            response["status"] = "pending_confirmation"
 
         if pipeline_meta:
             response["route"] = pipeline_meta.get("route")

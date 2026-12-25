@@ -1,7 +1,7 @@
 """Deterministic, zero-LLM intent routing for incoming prompts.
 
 Routes a prompt before SQL generation into one of:
-`conversational`, `simple_query`, or `full_pipeline`.
+`conversational`, `off_topic`, `simple_query`, or `full_pipeline`.
 """
 
 import re
@@ -9,6 +9,7 @@ import re
 from app.services.llm_service import _is_conversational_filler
 
 CONVERSATIONAL = "conversational"
+OFF_TOPIC = "off_topic"
 SIMPLE_QUERY = "simple_query"
 FULL_PIPELINE = "full_pipeline"
 
@@ -16,8 +17,14 @@ MAX_SIMPLE_QUERY_WORDS = 12
 MAX_SIMPLE_QUERY_CHARS = 160
 
 _ACK_PATTERN = re.compile(
-    r"^(?:ok(?:ay)?(?:\s+got\s+it)?|got\s+it|cool|nice|great|perfect|sure|yes|no|yep|nope|"
+    r"^(?:(?:hi+|hey+|hello+|helo|hai|hola|namaste|yo|sup|good\s+(?:morning|afternoon|evening))[\s,!.]*|"
+    r"ok(?:ay)?(?:\s+got\s+it)?|got\s+it|cool|nice|great|perfect|sure|yes|no|yep|nope|"
     r"thanks|thank\s+you|thx|i\s+see|makes\s+sense|sounds\s+good|alright|fine)[\s!.]*$",
+    re.IGNORECASE,
+)
+
+_HELP_PATTERN = re.compile(
+    r"\b(?:help|what\s+can\s+you\s+do|capabilities|how\s+do\s+i\s+use|what\s+do\s+you\s+do|who\s+are\s+you|how\s+are\s+you)\b",
     re.IGNORECASE,
 )
 
@@ -48,6 +55,17 @@ _WRITE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_OFF_TOPIC_PATTERN = re.compile(
+    r"\b(?:write|make|create|build|generate|compose|tell|give|code)\b[^?]*\b"
+    r"(?:python|javascript|typescript|java|c\+\+|golang|ruby|php|html|css|react|bash|shell|"
+    r"script|program|code|poem|poetry|story|essay|joke|song|lyrics|email|resume|cover\s+letter|"
+    r"website|web\s+app|mobile\s+app|scraper)\b"
+    r"|\b(?:scrape|scraping|scraper|weather\s+forecast|scrape\s+weather|cricket\s+match|"
+    r"football\s+match|translate|translation|capital\s+of)\b"
+    r"|\bwhat(?:\s+is|\s+s)?\s+the\s+weather\b",
+    re.IGNORECASE,
+)
+
 
 def _normalize(question: str) -> str:
     text = re.sub(r"[^\w\s]", " ", (question or "")).strip().lower()
@@ -62,13 +80,23 @@ class IntentRouter:
 
 
 def classify_intent(question: str) -> str:
-    """Return `conversational`, `simple_query`, or `full_pipeline` for a prompt."""
+    """Return `conversational`, `off_topic`, `simple_query`, or `full_pipeline`."""
     normalized = _normalize(question)
 
-    if not normalized or _is_conversational_filler(question) or _ACK_PATTERN.match(normalized):
+    if (
+        not normalized
+        or _is_conversational_filler(question)
+        or _ACK_PATTERN.match(normalized)
+    ):
         return CONVERSATIONAL
 
     if _SCHEMA_QA_PATTERN.search(normalized):
+        return CONVERSATIONAL
+
+    if _OFF_TOPIC_PATTERN.search(normalized):
+        return OFF_TOPIC
+
+    if _HELP_PATTERN.search(normalized):
         return CONVERSATIONAL
 
     words = normalized.split()

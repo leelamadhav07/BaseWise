@@ -167,15 +167,6 @@ function WorkbenchShell() {
     await logout();
   }, [logout]);
 
-  const handleInsertIdentifier = useCallback(
-    (identifier: string) => {
-      setPendingInsert({ text: identifier, seq: Date.now() });
-      setMobileOpen(false);
-      navigate("/workspace");
-    },
-    [navigate],
-  );
-
   const clearPendingInsert = useCallback(() => {
     setPendingInsert(null);
   }, []);
@@ -390,7 +381,6 @@ function WorkbenchShell() {
               isRefreshing={schemaRefreshing}
               error={schemaError}
               onRefresh={handleRefreshSchema}
-              onInsertIdentifier={handleInsertIdentifier}
               onOpenConnectModal={() => setConnectModalOpen(true)}
             />
           </aside>
@@ -425,7 +415,6 @@ function WorkbenchShell() {
                 isRefreshing={schemaRefreshing}
                 error={schemaError}
                 onRefresh={handleRefreshSchema}
-                onInsertIdentifier={handleInsertIdentifier}
                 onOpenConnectModal={() => {
                   setMobileOpen(false);
                   setConnectModalOpen(true);

@@ -115,6 +115,22 @@ function renderInlineBold(text: string): (string | ReactElement)[] {
   return nodes;
 }
 
+const STRICT_INTERNAL_TABLES = new Set(["refresh_tokens", "query_history", "oauth_accounts"]);
+
+function isInternalAppTable(
+  tableName: string,
+  info: { columns?: Array<{ name: string }> } | undefined,
+): boolean {
+  const lowered = tableName.toLowerCase();
+  if (STRICT_INTERNAL_TABLES.has(lowered)) return true;
+  if (lowered === "users") {
+    return Boolean(
+      info?.columns?.some((column) => column.name.toLowerCase() === "hashed_password"),
+    );
+  }
+  return false;
+}
+
 export function WorkspacePage() {
   const { pendingInsert, clearPendingInsert, openConnectModal } =
     useOutletContext<WorkbenchOutletContext>();
@@ -163,7 +179,7 @@ export function WorkspacePage() {
         setResponse(state.rerunResponse);
         setQuestion(state.rerunResponse.question);
         setError(null);
-        setResultsView("table");
+        setResultsView(state.rerunResponse.chart_spec ? "chart" : "table");
       }
       window.history.replaceState({}, document.title);
     }
@@ -197,7 +213,12 @@ export function WorkspacePage() {
   }, []);
 
   const starterChips = useMemo(() => {
-    const tableNames = schema?.tables ? Object.keys(schema.tables) : [];
+    const tableEntries = schema?.tables
+      ? Object.entries(schema.tables).filter(
+          ([tableName, info]) => !isInternalAppTable(tableName, info),
+        )
+      : [];
+    const tableNames = tableEntries.map(([tableName]) => tableName);
     if (tableNames.length === 0) {
       return [
         "List all tables in the database",
@@ -212,6 +233,8 @@ export function WorkspacePage() {
     }
     if (tableNames[1]) {
       chips.push(`Summarize ${tableNames[1]} grouped by status or category`);
+    } else if (tableNames[0]) {
+      chips.push(`What columns does ${tableNames[0]} have?`);
     }
     return chips.slice(0, 3);
   }, [schema]);
@@ -238,6 +261,7 @@ export function WorkspacePage() {
           use_context: useContext,
         });
         setResponse(res);
+        setResultsView(res.chart_spec ? "chart" : "table");
       } catch (err) {
         setResponse(null);
         if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
@@ -276,7 +300,7 @@ export function WorkspacePage() {
         confirmation_token: response.confirmation_token,
       });
       setResponse(confirmed);
-      setResultsView("table");
+      setResultsView(confirmed.chart_spec ? "chart" : "table");
     } catch (err) {
       setResponse(null);
       if (err instanceof ApiError && (err.status === 400 || err.status === 401)) {
@@ -526,8 +550,8 @@ export function WorkspacePage() {
                 </div>
               )}
 
-              {/* Generated SQL Viewer */}
-              {response.sql && (
+              {/* Generated SQL Viewer (hidden for conversational / empty SQL responses) */}
+              {response.sql && response.sql.trim() && (
                 <SqlCodeViewer
                   sql={response.sql}
                   safe={response.safe}
@@ -539,8 +563,11 @@ export function WorkspacePage() {
                 />
               )}
 
-              {/* Results View Toggle + Chart / Table */}
-              {response.result && (
+              {/* Results View Toggle + Chart / Table (hidden when empty) */}
+              {response.result &&
+                (response.result.rows.length > 0 ||
+                  response.result.columns.length > 0 ||
+                  response.result.rows_affected != null) && (
                 <div className="space-y-3">
                   {response.chart_spec && (
                     <div className="flex justify-end">

@@ -159,9 +159,37 @@ def _clamp_confidence(value: Any, default: float = 0.0) -> float:
     return max(0.0, min(1.0, number))
 
 
+_PLACEHOLDER_QUERY_RE = re.compile(
+    r"^\s*select\s+1(?:\s+as\s+\w+)?\s*;?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_placeholder_query(sql: Optional[str]) -> bool:
+    """Detect no-op placeholder queries that do not actually answer a question."""
+    return bool(_PLACEHOLDER_QUERY_RE.match((sql or "").strip()))
+
+
+_SQL_STATEMENT_START_RE = re.compile(
+    r"(?is)(?:"
+    r"\bselect\b(?:\s+(?:distinct|all))?\s+[\w\"\'(*]"
+    r"|\bwith\s+(?:recursive\s+)?[a-z_][\w$]*\s*(?:\([^)]*\)\s*)?as\s*\("
+    r"|\binsert\s+into\b"
+    r"|\bupdate\s+(?:only\s+)?[\w\".]+\s+set\b"
+    r"|\bdelete\s+from\b"
+    r"|\bcreate\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?(?:unique\s+)?"
+    r"(?:table|index|view|schema|sequence|type|trigger|function|materialized\s+view)\b"
+    r"|\balter\s+table\b"
+    r"|\bdrop\s+(?:table|index|view|schema|sequence|type|database)\b"
+    r"|\btruncate\s+(?:table\s+)?[\w\".]+"
+    r"|\bgrant\b|\brevoke\b|\bmerge\s+into\b|\bcopy\b"
+    r")"
+)
+
+
 def _extract_sql_statement(text: str) -> str:
     """Best-effort SQL extraction from unstructured LLM output."""
-    match = re.search(r"(?is)\b(select|with|insert|update|delete)\b.*", text or "")
+    match = _SQL_STATEMENT_START_RE.search(text or "")
     if not match:
         return ""
     sql = match.group(0).strip()
@@ -180,6 +208,8 @@ def _parse_sql_candidate(content: Optional[str]) -> dict[str, Any]:
         raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
 
     cleaned = _strip_sql_fences(text)
+    if cleaned.upper().startswith("OFF_TOPIC"):
+        raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
     try:
         data = json.loads(cleaned)
     except (json.JSONDecodeError, TypeError):
@@ -188,21 +218,32 @@ def _parse_sql_candidate(content: Optional[str]) -> dict[str, Any]:
     if isinstance(data, dict):
         sql = data.get("sql")
         if isinstance(sql, str) and sql.strip():
+            candidate_sql = _strip_sql_fences(sql)
+            if candidate_sql.upper().startswith("OFF_TOPIC"):
+                raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
+            if _is_placeholder_query(candidate_sql):
+                raise ValueError(
+                    "LLM returned a placeholder query instead of answering the request."
+                )
             return {
-                "sql": _strip_sql_fences(sql),
+                "sql": candidate_sql,
                 "explanation": str(data.get("explanation") or "").strip(),
                 "confidence_p1": _clamp_confidence(data.get("confidence_p1"), default=0.5),
                 "structured": True,
             }
+        explanation = str(data.get("explanation") or "").strip()
+        raise ValueError(explanation or "LLM returned no SQL statement.")
 
     fallback_sql = _extract_sql_statement(cleaned)
+    if _is_placeholder_query(fallback_sql):
+        raise ValueError(
+            "LLM returned a placeholder query instead of answering the request."
+        )
+    if not fallback_sql:
+        raise ValueError("LLM returned unstructured output with no valid SQL statement.")
     return {
-        "sql": fallback_sql or "SELECT 1",
-        "explanation": (
-            "Pass 1 returned unstructured output; SQL extracted heuristically."
-            if fallback_sql
-            else "Pass 1 returned unstructured output; no SQL could be extracted."
-        ),
+        "sql": fallback_sql,
+        "explanation": "Pass 1 returned unstructured output; SQL extracted heuristically.",
         "confidence_p1": 0.4,
         "structured": False,
     }
@@ -238,7 +279,12 @@ def _parse_critique(content: Optional[str], fallback_sql: str) -> dict[str, Any]
     revised = False
     if isinstance(candidate, str) and candidate.strip() and confidence_p2 >= 0.6:
         cleaned = _strip_sql_fences(candidate)
-        if cleaned and cleaned != fallback_sql.strip():
+        if (
+            cleaned
+            and cleaned != fallback_sql.strip()
+            and not _is_placeholder_query(cleaned)
+            and not cleaned.upper().startswith("OFF_TOPIC")
+        ):
             effective_sql = cleaned
             revised = True
 
@@ -470,6 +516,10 @@ Return the SQL query now.
         cleaned = _strip_sql_fences(content)
         if cleaned.strip().upper() == "OFF_TOPIC" or cleaned.strip().upper().startswith("OFF_TOPIC"):
             raise ValueError(OFF_TOPIC_ERROR_MESSAGE)
+        if _is_placeholder_query(cleaned):
+            raise ValueError(
+                "LLM returned a placeholder query instead of answering the request."
+            )
         return cleaned
 
     def fix_sql(
@@ -509,7 +559,12 @@ RULES:
             system_prompt="You repair broken PostgreSQL SQL queries accurately using only the provided schema.",
             user_prompt=prompt,
         )
-        return _strip_sql_fences(content)
+        cleaned = _strip_sql_fences(content)
+        if _is_placeholder_query(cleaned):
+            raise ValueError(
+                "LLM returned a placeholder query instead of repairing the SQL statement."
+            )
+        return cleaned
 
     def generate_sql_candidate(
         self,
@@ -546,7 +601,7 @@ RULES:
 5. Never use destructive DDL or privilege statements (DROP, TRUNCATE, GRANT, REVOKE, COPY, EXECUTE, or MERGE).
 6. For INSERT, UPDATE, and DELETE include RETURNING * where appropriate.
 7. Always include a specific, non-tautological WHERE clause for UPDATE and DELETE.
-8. If the question cannot be answered with the provided schema, return SELECT 1 and explain why.
+8. If the request is conversational, unrelated to the provided schema, or cannot be answered with the available tables and columns, set "sql" to null and explain why in "explanation". Never fabricate a query or return a no-op placeholder statement.
 
 Return ONLY a JSON object with exactly these keys:
 {{"sql": "<one SQL statement>", "explanation": "<short reason why this SQL answers the question>", "confidence_p1": <number between 0.0 and 1.0>}}

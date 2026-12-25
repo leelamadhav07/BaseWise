@@ -102,13 +102,6 @@ class _SupabaseCursor:
             self.rowcount = 0
             return
 
-        if cleaned.upper() == "SELECT 1":
-            self.description = [("?column?", None, None, None, None, None, None)]
-            self._rows = [(1,)]
-            self._index = 0
-            self.rowcount = 1
-            return
-
         formatted = _format_sql_params(cleaned, params)
         is_write = bool(_WRITE_KEYWORDS_RE.match(formatted))
         use_read_only = bool(_READ_PREFIX_RE.match(formatted)) and not is_write

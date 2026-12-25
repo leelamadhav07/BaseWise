@@ -34,7 +34,7 @@ class QueryExecutionResult(BaseModel):
 
 class QueryResponse(BaseModel):
     question: str
-    sql: str
+    sql: Optional[str] = None
     safe: bool
     message: str
     result: Optional[QueryExecutionResult] = None
@@ -55,5 +55,8 @@ class QueryResponse(BaseModel):
     confidence_label: Optional[str] = None
     confidence_trace: Optional[dict[str, Any]] = None
     chart_spec: Optional[dict[str, Any]] = None
+    status: Optional[str] = None
+    rows: Optional[list[list[Any]]] = None
+    columns: Optional[list[str]] = None
 
     model_config = ConfigDict(populate_by_name=True)

@@ -148,6 +148,7 @@ def test_post_query_returns_200_with_postgres_edge_types(client, monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=SQLExecutionService(),
+        auto_execute_max_risk=40,
     )
     app.dependency_overrides[get_query_service] = lambda: service
 
@@ -306,6 +307,7 @@ def test_post_query_low_risk_insert_auto_commits(client, monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=SQLExecutionService(),
+        auto_execute_max_risk=40,
     )
     app.dependency_overrides[get_query_service] = lambda: service
 
@@ -341,6 +343,7 @@ def test_post_query_update_dry_run_and_confirm_endpoint(client, monkeypatch):
         llm_service=mock_llm,
         sql_safety_service=SQLSafetyService(),
         sql_execution_service=SQLExecutionService(),
+        auto_execute_max_risk=40,
     )
     app.dependency_overrides[get_query_service] = lambda: service
 

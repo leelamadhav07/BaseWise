@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -19,7 +19,6 @@ interface SchemaExplorerProps {
   isRefreshing: boolean;
   error: string | null;
   onRefresh: () => void;
-  onInsertIdentifier: (identifier: string) => void;
   onOpenConnectModal: () => void;
 }
 
@@ -30,18 +29,10 @@ export function SchemaExplorer({
   isRefreshing,
   error,
   onRefresh,
-  onInsertIdentifier,
   onOpenConnectModal,
 }: SchemaExplorerProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
-  const [flashedIdentifier, setFlashedIdentifier] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!flashedIdentifier) return;
-    const timer = window.setTimeout(() => setFlashedIdentifier(null), 450);
-    return () => window.clearTimeout(timer);
-  }, [flashedIdentifier]);
 
   const tableEntries = useMemo(() => {
     if (!schema?.tables) return [];
@@ -59,13 +50,8 @@ export function SchemaExplorer({
     setExpandedTables((prev) => ({ ...prev, [tableName]: !prev[tableName] }));
   };
 
-  const handleSelectIdentifier = (identifier: string) => {
-    setFlashedIdentifier(identifier);
-    onInsertIdentifier(identifier);
-  };
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#FFFBF7]">
+    <div className="flex min-h-0 flex-1 flex-col bg-white">
       <div className="flex items-center justify-between border-b border-[#E5E5E5] px-4 py-3">
         <div>
           <span className="font-mono text-[11px] font-medium tracking-wider text-[#646567] uppercase">
@@ -148,115 +134,86 @@ export function SchemaExplorer({
               const fkMap = new Map(
                 (info.foreign_keys || []).map((fk) => [fk.column, fk]),
               );
-              const tableFlashed = flashedIdentifier === tableName;
-
               return (
                 <li key={tableName}>
-                  <div
-                    className={`group flex items-center rounded-lg transition-colors ${
-                      tableFlashed
-                        ? "bg-[#F4F7F7] ring-1 ring-[#00BBCB]/50"
-                        : "hover:bg-white"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleTable(tableName)}
-                      className="flex items-center py-1.5 pr-1 pl-1.5 text-[#646567] hover:text-[#151515] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
-                      aria-label={isExpanded ? `Collapse ${tableName}` : `Expand ${tableName}`}
-                    >
-                      {isExpanded ? (
-                        <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSelectIdentifier(tableName)}
-                      title={`Insert "${tableName}" into prompt`}
-                      className="flex min-w-0 flex-1 items-center justify-between py-1.5 pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Table2
-                          className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]"
-                          strokeWidth={1.75}
-                        />
-                        <span className="truncate font-mono text-[12px] font-medium text-[#151515]">
-                          {tableName}
-                        </span>
+                  <div className="flex w-full items-center justify-between rounded-md px-1.5 py-1.5 transition-colors hover:bg-[#F8F9FA]">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleTable(tableName)}
+                        aria-expanded={isExpanded}
+                        aria-label={isExpanded ? `Collapse ${tableName}` : `Expand ${tableName}`}
+                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#666666] transition-colors hover:bg-[#E5E5E5] hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00BBCB]/30"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        )}
+                      </button>
+                      <Table2
+                        className="h-3.5 w-3.5 shrink-0 text-[#666666]"
+                        strokeWidth={1.75}
+                      />
+                      <span className="truncate font-mono text-[12px] font-medium text-[#111111]">
+                        {tableName}
                       </span>
-                      <span className="ml-2 shrink-0 rounded border border-[#F0F0F0] bg-[#F5F5F5] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#646567] tabular-nums">
-                        {info.columns.length}
-                      </span>
-                    </button>
+                    </span>
+                    <span className="ml-2 shrink-0 rounded border border-[#E5E5E5] bg-[#F8F9FA] px-1.5 py-0.5 font-mono text-[10px] text-[#666666] tabular-nums">
+                      {info.columns.length}
+                    </span>
                   </div>
 
                   {isExpanded && (
-                    <ul className="mt-0.5 ml-3.5 space-y-0.5 border-l border-slate-200 pl-2.5 py-0.5">
+                    <ul className="mt-0.5 ml-3.5 space-y-0.5 border-l border-[#E5E5E5] py-0.5 pl-2.5">
                       {info.columns.map((col) => {
                         const isPk = pkSet.has(col.name);
                         const fk = fkMap.get(col.name);
-                        const fullId = `${tableName}.${col.name}`;
-                        const colFlashed = flashedIdentifier === fullId;
 
                         return (
-                          <li key={col.name}>
-                            <button
-                              type="button"
-                              onClick={() => handleSelectIdentifier(fullId)}
-                              title={`Insert "${fullId}" into prompt`}
-                              className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 ${
-                                colFlashed
-                                  ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
-                                  : "hover:bg-white"
-                              }`}
-                            >
-                              <span className="flex min-w-0 items-center gap-1.5">
-                                {isPk ? (
-                                  <KeyRound
-                                    className="h-3 w-3 shrink-0 text-amber-500"
-                                    strokeWidth={1.75}
-                                    aria-label="Primary key"
-                                  />
-                                ) : fk ? (
-                                  <Link2
-                                    className="h-3 w-3 shrink-0 text-indigo-500"
-                                    strokeWidth={1.75}
-                                    aria-label={`Foreign key to ${fk.references_table}.${fk.references_column}`}
-                                  />
-                                ) : (
-                                  <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-slate-300" />
-                                )}
-                                <span
-                                  className={`truncate font-mono text-[12px] ${
-                                    colFlashed ? "font-semibold text-indigo-700" : "text-slate-700"
-                                  }`}
-                                >
-                                  {col.name}
-                                </span>
+                          <li
+                            key={col.name}
+                            className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {isPk ? (
+                                <KeyRound
+                                  className="h-3 w-3 shrink-0 text-amber-600"
+                                  strokeWidth={1.75}
+                                  aria-label="Primary key"
+                                />
+                              ) : fk ? (
+                                <Link2
+                                  className="h-3 w-3 shrink-0 text-indigo-600"
+                                  strokeWidth={1.75}
+                                  aria-label={`Foreign key to ${fk.references_table}.${fk.references_column}`}
+                                />
+                              ) : (
+                                <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4D4D8]" />
+                              )}
+                              <span className="truncate font-mono text-[12px] text-[#3A3B3C]">
+                                {col.name}
                               </span>
+                            </span>
 
-                              <span className="flex shrink-0 items-center gap-1">
-                                {isPk && (
-                                  <span className="rounded bg-amber-100 px-1 font-mono text-[10px] font-semibold text-amber-800">
-                                    PK
-                                  </span>
-                                )}
-                                {fk && (
-                                  <span
-                                    title={`References ${fk.references_table}.${fk.references_column}`}
-                                    className="rounded bg-indigo-50 px-1 font-mono text-[10px] font-semibold text-indigo-700"
-                                  >
-                                    FK
-                                  </span>
-                                )}
-                                <span className="font-mono text-[10px] text-slate-400">
-                                  {col.type}
+                            <span className="flex shrink-0 items-center gap-1">
+                              {isPk && (
+                                <span className="rounded bg-amber-100 px-1 font-mono text-[10px] font-medium text-amber-800">
+                                  PK
                                 </span>
+                              )}
+                              {fk && (
+                                <span
+                                  title={`References ${fk.references_table}.${fk.references_column}`}
+                                  className="rounded bg-indigo-50 px-1 font-mono text-[10px] font-medium text-indigo-700"
+                                >
+                                  FK
+                                </span>
+                              )}
+                              <span className="font-mono text-[10px] text-[#666666]">
+                                {col.type}
                               </span>
-                            </button>
+                            </span>
                           </li>
                         );
                       })}

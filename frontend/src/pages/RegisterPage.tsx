@@ -120,7 +120,7 @@ export function RegisterPage() {
                     autoComplete="name"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Leela Madhav"
+                    placeholder="Your name"
                     className="mt-1.5 h-11 w-full rounded-lg border border-[#D4D4D8] bg-white px-3.5 text-[15px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#151515] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/20"
                   />
                 </div>
@@ -139,7 +139,7 @@ export function RegisterPage() {
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="analyst@company.com"
+                    placeholder="you@example.com"
                     className="mt-1.5 h-11 w-full rounded-lg border border-[#D4D4D8] bg-white px-3.5 text-[15px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#151515] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/20"
                   />
                 </div>
@@ -159,7 +159,7 @@ export function RegisterPage() {
                       autoComplete="new-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
+                      placeholder="Create a password"
                       className="h-11 w-full rounded-lg border border-[#D4D4D8] bg-white pr-11 pl-3.5 text-[15px] text-[#151515] placeholder:text-[#646567]/60 focus:border-[#151515] focus:outline-none focus:ring-2 focus:ring-[#00BBCB]/20"
                     />
                     <button
@@ -219,7 +219,7 @@ export function RegisterPage() {
                   ) : (
                     <>
                       <UserPlus className="h-4 w-4" strokeWidth={1.75} />
-                      <span>Create Account</span>
+                      <span>Sign Up</span>
                     </>
                   )}
                 </button>

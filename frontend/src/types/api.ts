@@ -128,7 +128,7 @@ export interface QueryExecutionResult {
 
 export interface QueryResponse {
   question: string;
-  sql: string;
+  sql?: string | null;
   safe: boolean;
   message: string;
   result?: QueryExecutionResult;
@@ -149,6 +149,9 @@ export interface QueryResponse {
   confidence_label?: ConfidenceLabel;
   confidence_trace?: ConfidenceTrace;
   chart_spec?: ChartSpec;
+  status?: string;
+  rows?: unknown[][];
+  columns?: string[];
 }
 
 export type HistoryStatus =
